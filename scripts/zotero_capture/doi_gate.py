@@ -58,7 +58,8 @@ def doi_of(url: str) -> str | None:
 class GateResult:
     submitted: int = 0
     checked: int = 0
-    findings: list[dict] = field(default_factory=list)
+    # As ghostcite sent them; `_finding_fields` reads each one.
+    findings: list = field(default_factory=list)
     retraction_source: str = ""
     # Set when ghostcite could not be run at all, so an empty findings list is
     # never mistaken for a clean bill of health.
@@ -111,11 +112,58 @@ def run_ghostcite(dois: list[str], *, runner=subprocess.run, max_rps: float = 2.
         result.unavailable = "ghostcite output was not JSON"
         return result
 
-    summary = payload.get("summary") or {}
-    result.checked = int(summary.get("with_doi") or 0)
-    result.retraction_source = summary.get("retraction_source") or ""
-    result.findings = list(payload.get("findings") or [])
+    # ghostcite's JSON is another program's output, so its shape is checked here
+    # rather than assumed: a list payload, a non-numeric count or a findings
+    # object each raised out of this function (#53). A shape this cannot read
+    # is "could not check", never an empty findings list, which would read as
+    # clean.
+    findings = payload.get("findings") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict) or not isinstance(findings or [], list):
+        result.unavailable = "ghostcite output did not have the expected shape"
+        return result
+    summary = payload.get("summary")
+    summary = summary if isinstance(summary, dict) else {}
+    result.checked = _count(summary.get("with_doi"))
+    result.retraction_source = _text(summary.get("retraction_source") or "")
+    result.findings = list(findings or [])
     return result
+
+
+def _count(value: object) -> int:
+    """ghostcite's `with_doi`, or 0 when it is not a whole number.
+
+    0 is the conservative reading: every submitted DOI is then reported as NOT
+    checked, rather than an unreadable count passing for a full one.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return max(value, 0)
+
+
+def _text(value: object) -> str:
+    """A field ghostcite should have sent as a string, as one."""
+    if isinstance(value, str):
+        return value
+    try:
+        return str(value)
+    except ValueError:  # an int past CPython's 4300-digit str() limit
+        return f"<{type(value).__name__} too large to print>"
+
+
+def _finding_fields(finding: object) -> tuple[str, str, str]:
+    """(doi, tier, detail) of one finding, each a string, whatever was sent.
+
+    A finding is printed, never dropped: one ghostcite cannot shape is still a
+    finding, and losing it would make a report look cleaner than the corpus.
+    `message: 123` and `doi: [""]` each raised out of `format_gate_report`
+    (#53), taking every other finding in the run with them.
+    """
+    if not isinstance(finding, dict):
+        return "", "finding", _text(finding)
+    doi = _text(finding.get("doi") or "")
+    tier = _text(finding.get("tier") or finding.get("kind") or "finding")
+    detail = _text(finding.get("message") or finding.get("detail") or "")
+    return doi, tier, detail
 
 
 def format_gate_report(result: GateResult, *, by_url: dict[str, str]) -> list[str]:
@@ -128,9 +176,7 @@ def format_gate_report(result: GateResult, *, by_url: dict[str, str]) -> list[st
 
     lines = []
     for finding in result.findings:
-        doi = finding.get("doi") or ""
-        tier = finding.get("tier") or finding.get("kind") or "finding"
-        detail = finding.get("message") or finding.get("detail") or ""
+        doi, tier, detail = _finding_fields(finding)
         lines.append(f"  [{tier}] {by_url.get(doi, doi)}")
         if detail:
             lines.append(f"          {detail[:200]}")
