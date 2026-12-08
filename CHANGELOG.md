@@ -114,8 +114,9 @@ All five reproduced on 0.66.0 before anything was changed.
   unparseable authority** (`https://[::1`, which the library once stored for every
   IPv6 URL). A retire sweep aborted on one such row; a page with a malformed
   `<base href>` crashed the title fetcher and the hasher. They share one total
-  `split_url` now: no host means excluded, no site, and retire's existing "no
-  host at all".
+  `split_url` now: no host means excluded and no site. Retire files such a row
+  as POLICY, not HARD: it is what the old `]` truncation stored for an IPv6
+  URL, so the source may be recoverable, and a bare `--apply` leaves it alone.
 - **A version past 4300 digits raised out of the staleness check.** `int()`
   refuses that many digits; segments are now compared by value without it, with
   the same answer on every input that used to return. A manifest that is JSON but

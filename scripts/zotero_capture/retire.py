@@ -102,11 +102,14 @@ def classify(url: str) -> tuple[str, str]:
     if CONTROL_RE.search(url):
         return HARD, "control character, from pasted terminal output"
 
-    # An authority `urlsplit` cannot parse ("https://[::1", what the "]"
-    # truncation once stored for every IPv6 URL) has no host for any client
-    # either: the same proof as an empty one, not a reason to abort the sweep.
+    # An authority `urlsplit` cannot parse is not a reason to abort the sweep,
+    # and not the HARD proof an empty host is: "https://[::1" is what the old
+    # "]" truncation stored for every IPv6 URL, so a real address may stand
+    # behind it, and "[::1" itself is loopback, POLICY when it parses (#53).
     parts = split_url(url)
-    host = (parts.hostname or "").lower() if parts is not None else ""
+    if parts is None:
+        return POLICY, "unparseable authority (truncated IPv6?); the source may be recoverable"
+    host = (parts.hostname or "").lower()
     if not host:
         return HARD, "no host at all"
     if host.rpartition(".")[2] in RESOLVES_IN_CONTEXT:

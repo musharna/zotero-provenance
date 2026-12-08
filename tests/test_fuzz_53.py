@@ -120,11 +120,20 @@ def test_a_malformed_base_href_is_no_claim_not_a_crash():
 def test_retire_classifies_a_stored_truncation_instead_of_raising(stored: str):
     """`retire.classify` split the row itself before ever reaching
     `is_excluded`, and `repaired_url`, its first call, split the corrected
-    form; either raised and aborted the sweep. No client can find a host in
-    these, which is the existing "no host at all" proof."""
-    assert retire_classify(stored) == (HARD, "no host at all")
+    form; either raised and aborted the sweep.
 
-    # Positive controls: a real citation is left alone; loopback is policy.
+    POLICY, not HARD (maintainer's decision on PR #72): these are what the
+    old "]" truncation stored for every IPv6 URL, so a real address may stand
+    behind one, and "[::1" is loopback, already POLICY when it parses. A bare
+    `--apply` must not trash it."""
+    assert retire_classify(stored) == (
+        POLICY,
+        "unparseable authority (truncated IPv6?); the source may be recoverable",
+    )
+
+    # Positive controls: an empty host is still a HARD proof, a real citation
+    # is left alone, and parsed loopback is policy.
+    assert retire_classify("https://") == (HARD, "no host at all")
     assert retire_classify("https://fixturehost.org/x") == ("", "")
     assert retire_classify("https://[::1]/x")[0] == POLICY
 
