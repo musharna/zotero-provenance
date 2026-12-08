@@ -46,7 +46,6 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from .opjournal import OperationJournal
 from .repair import repaired_url
@@ -60,6 +59,7 @@ from .url_processing import (
     is_excluded,
     is_unsafe_address,
     parse_ip_literal,
+    split_url,
 )
 from .zotero_client import ZoteroClient
 
@@ -102,7 +102,13 @@ def classify(url: str) -> tuple[str, str]:
     if CONTROL_RE.search(url):
         return HARD, "control character, from pasted terminal output"
 
-    parts = urlsplit(url)
+    # An authority `urlsplit` cannot parse is not a reason to abort the sweep,
+    # and not the HARD proof an empty host is: "https://[::1" is what the old
+    # "]" truncation stored for every IPv6 URL, so a real address may stand
+    # behind it, and "[::1" itself is loopback, POLICY when it parses (#53).
+    parts = split_url(url)
+    if parts is None:
+        return POLICY, "unparseable authority (truncated IPv6?); the source may be recoverable"
     host = (parts.hostname or "").lower()
     if not host:
         return HARD, "no host at all"

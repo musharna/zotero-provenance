@@ -44,11 +44,11 @@ from .opjournal import OperationJournal
 from .sqlite_cache import lookup_url
 from .url_move import move_url
 from .url_processing import _TEMPLATE_RE
-from urllib.parse import urlsplit
 
 from .url_processing import (
     canonicalize,
     is_storable_url,
+    split_url,
     strip_ansi,
     strip_illegal_tail,
 )
@@ -137,7 +137,12 @@ def repaired_url(url: str) -> str:
     if _is_not_a_url(url):
         return ""
     out = correct_url(url)
-    if out == url or not urlsplit(out).hostname:
+    if out == url:
+        return ""
+    # An authority urlsplit cannot parse is no host either, and must not raise
+    # out of retire's first question about a stored row (#53).
+    parts = split_url(out)
+    if parts is None or not parts.hostname:
         return ""
     # The same question capture asks. Repair used to emit addresses the
     # tokenizer would have rejected — "…/filter[name]" among them — so a

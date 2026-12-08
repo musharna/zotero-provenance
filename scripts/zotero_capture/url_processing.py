@@ -10,7 +10,7 @@ import idna
 from bs4 import BeautifulSoup
 from linkify_it import LinkifyIt
 from markdown_it import MarkdownIt
-from urllib.parse import unquote, unquote_plus, urlsplit, urlunsplit
+from urllib.parse import SplitResult, unquote, unquote_plus, urlsplit, urlunsplit
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
@@ -372,7 +372,19 @@ def bare_urls(text: str) -> list[str]:
     found: list[str] = []
     masked = list(text)
     for match in IPV6_URL_RE.finditer(text):
-        found.append(_trim_prose_url(match.group(0)))
+        # Trim only what follows the bracket. "]" is sentence punctuation to
+        # `_trim_prose_url`, so trimming the whole match cut the closing bracket
+        # off a URL that ended there: "https://[2001:db8::1]" was emitted as
+        # "https://[2001:db8::1" -- the very truncation this branch exists to
+        # stop, and a string `urlsplit` raises on, which took the whole message's
+        # capture down with it (#53). The grammar check below is the one the
+        # linkify branch already applies: "[0]" matches the pattern and is no
+        # address.
+        url = match.group(0)
+        authority_end = url.index("]") + 1
+        url = url[:authority_end] + _trim_prose_url(url[authority_end:])
+        if is_storable_url(url):
+            found.append(url)
         masked[match.start() : match.end()] = " " * (match.end() - match.start())
     scan = "".join(masked)
 
@@ -532,11 +544,32 @@ def _has_usable_authority(url: str) -> bool:
     every real citation in that turn with it. Asking the question here turns a
     thrown exception into an ordinary refusal of one URL.
     """
+    parts = split_url(url)
+    if parts is None:
+        return False
     try:
-        urlsplit(url).port
+        parts.port
     except ValueError:
         return False
     return True
+
+
+def split_url(url: str) -> SplitResult | None:
+    """`urlsplit`, or None when the authority cannot be parsed at all.
+
+    `urlsplit` itself RAISES "Invalid IPv6 URL" on an unbalanced or non-IPv6
+    bracket, before any attribute is read. Every predicate in this module
+    promises an answer, and `is_excluded`, `site_of` and `retire.classify` each
+    called `urlsplit` bare, so "https://[::1" -- a string this library once
+    stored for every IPv6 URL -- raised out of all three (#53): out of the
+    capture loop, costing the whole message, and out of `document_disowns` on a
+    fetched page's `<base href>`. A caller that splits a URL it did not build
+    goes through here and decides what "no authority" means for its question.
+    """
+    try:
+        return urlsplit(url)
+    except ValueError:
+        return None
 
 
 def _destination_is_citable(href: str) -> bool:
@@ -638,7 +671,9 @@ def _is_malformed_doi(host: str, path: str) -> bool:
 
 def is_excluded(url: str) -> bool:
     """Drop localhost, tailnet, private-IP, reserved-name, infrastructure and asset URLs."""
-    parts = urlsplit(url)
+    parts = split_url(url)
+    if parts is None:
+        return True  # no authority a client could parse: no host, as below
     host = (parts.hostname or "").lower()
     if not host:
         return True
@@ -736,8 +771,14 @@ def site_of(url: str) -> str:
     opposite error would manufacture a refusal for a page that was served
     perfectly well, and manufacturing findings is the one thing this tool must
     not do.
+
+    An unparseable authority is no site, "": the caller's `not theirs` reads it
+    as no claim, which is the same crude direction.
     """
-    host = urlsplit(url).netloc.lower().partition(":")[0]
+    parts = split_url(url)
+    if parts is None:
+        return ""
+    host = parts.netloc.lower().partition(":")[0]
     parts = [x for x in host.split(".") if x]
     return ".".join(parts[-2:]) if len(parts) >= 2 else host
 

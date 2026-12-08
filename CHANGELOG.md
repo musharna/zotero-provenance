@@ -97,6 +97,36 @@ Read the index for *what changed*; read the entry for *why*.
 
 ---
 
+## [Unreleased]
+
+### Five inputs the fuzzer found raised instead of answering (#53)
+
+All five reproduced on 0.66.0 before anything was changed.
+
+- **A bare IPv6 citation cost the whole message.** `bare_urls` trimmed sentence
+  punctuation, `]` included, off the whole IPv6 match, so `https://[2001:db8::1]`
+  at the end of a sentence was emitted as `https://[2001:db8::1`: the truncation
+  that branch exists to prevent. `urlsplit` raises on that, and `is_excluded`
+  called it bare inside the capture loop, so every other citation in the message
+  was lost too. The trim now stops at the bracket, the branch applies the grammar
+  check the other one already did, and such a URL is captured whole.
+- **`is_excluded`, `site_of`, `retire.classify` and `repaired_url` raised on an
+  unparseable authority** (`https://[::1`, which the library once stored for every
+  IPv6 URL). A retire sweep aborted on one such row; a page with a malformed
+  `<base href>` crashed the title fetcher and the hasher. They share one total
+  `split_url` now: no host means excluded and no site. Retire files such a row
+  as POLICY, not HARD: it is what the old `]` truncation stored for an IPv6
+  URL, so the source may be recoverable, and a bare `--apply` leaves it alone.
+- **A version past 4300 digits raised out of the staleness check.** `int()`
+  refuses that many digits; segments are now compared by value without it, with
+  the same answer on every input that used to return. A manifest that is JSON but
+  not an object now reads as UNKNOWN instead of raising.
+- **A malformed ghostcite finding took down the whole DOI report.** A non-string
+  `message`, an unhashable `doi` or a finding that is not an object is now printed
+  as sent. A payload, or a findings field, of the wrong shape is "could not
+  check", never an empty, clean-looking result, and an unreadable `with_doi`
+  count reports every DOI as NOT checked.
+
 ## 0.66.0 — 2026-11-15
 
 ### The lock kept a soupsieve with four advisories for Pythons this project still claimed; the floor is now 3.11.5

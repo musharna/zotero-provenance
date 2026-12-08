@@ -56,6 +56,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 from pathlib import Path
 
 from .registry import resolve_pinned
@@ -70,12 +71,27 @@ OWN_ROOT = Path(__file__).resolve().parent.parent.parent
 _VERSION_RE = re.compile(r"^\d+(?:\.\d+)*$")
 
 
-def _parts(version: str) -> tuple[int, ...] | None:
-    """A comparable tuple, or None when the string is not a plain version."""
+def _parts(version: str) -> tuple[str, ...] | None:
+    """A comparable tuple, or None when the string is not a plain version.
+
+    Each segment is its value spelled in canonical ASCII digits, not `int(p)`.
+    CPython refuses `int()` on more than 4300 digits, so a plain but long
+    version from a corrupted manifest raised out of here and out of every
+    `classify` caller instead of being compared (#53). This is the same equality
+    `int` gave, with no length at which it stops being an answer: leading zeros
+    do not count ("1.02" is "1.2"), and a non-ASCII decimal digit, which `\\d`
+    matches and `int` accepts, counts as its value.
+    """
     version = (version or "").strip()
     if not _VERSION_RE.match(version):
         return None
-    return tuple(int(p) for p in version.split("."))
+    return tuple(_digits(p) for p in version.split("."))
+
+
+def _digits(segment: str) -> str:
+    """The value of a run of decimal digits, as ASCII with no leading zeros."""
+    ascii_digits = "".join(str(unicodedata.decimal(ch)) for ch in segment)
+    return ascii_digits.lstrip("0") or "0"
 
 
 CURRENT = "current"
@@ -98,8 +114,8 @@ def classify(running: str, installed: str) -> str:
     the only guard against writing from an unknown root. UNKNOWN is now its own
     answer, and the caller decides what it is worth.
 
-    Comparison is on parsed integers, not strings: "1.10.0" is newer than
-    "1.2.3" and a lexicographic compare gets that backwards.
+    Comparison is on each segment's numeric value, not its spelling: "1.02.0"
+    is "1.2.0". See `_parts` for why that value is not an `int`.
     """
     a, b = _parts(running), _parts(installed)
     if a is None or b is None:
@@ -186,7 +202,13 @@ def installed_version() -> str:
     if manifest is None:
         return ""
     try:
-        return str(json.loads(manifest.read_text(encoding="utf-8")).get("version", ""))
+        data = json.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         logger.debug("could not read installed version from %s: %s", manifest, e)
         return ""
+    if not isinstance(data, dict):
+        # Valid JSON that is not an object ("[]", "1") has no "version" field;
+        # `.get` on it raised AttributeError past the except above (#53).
+        logger.debug("installed manifest %s is not a JSON object", manifest)
+        return ""
+    return str(data.get("version", ""))
