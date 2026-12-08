@@ -224,7 +224,18 @@ def _runner(stdout: str):
 
 @pytest.mark.parametrize(
     "payload",
-    [[], "text", {"findings": {"doi": "10.1/x"}}, {"findings": "boom"}],
+    [
+        [],
+        "text",
+        {"findings": {"doi": "10.1/x"}},
+        {"findings": "boom"},
+        # Present but falsy: PR #72 review. `findings or []` laundered these
+        # into an empty list, the clean-looking result this test forbids.
+        {"findings": {}},
+        {"findings": ""},
+        {"findings": 0},
+        {"findings": False},
+    ],
 )
 def test_a_payload_of_the_wrong_shape_is_could_not_check(payload: object):
     """A list payload or a findings object raised AttributeError. Neither may

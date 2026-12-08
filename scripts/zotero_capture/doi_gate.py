@@ -117,15 +117,19 @@ def run_ghostcite(dois: list[str], *, runner=subprocess.run, max_rps: float = 2.
     # object each raised out of this function (#53). A shape this cannot read
     # is "could not check", never an empty findings list, which would read as
     # clean.
+    # Only an absent or null field means "no findings". `findings or []` once
+    # turned a present but falsy {}, "", 0 or false into a clean empty list.
     findings = payload.get("findings") if isinstance(payload, dict) else None
-    if not isinstance(payload, dict) or not isinstance(findings or [], list):
+    if findings is None:
+        findings = []
+    if not isinstance(payload, dict) or not isinstance(findings, list):
         result.unavailable = "ghostcite output did not have the expected shape"
         return result
     summary = payload.get("summary")
     summary = summary if isinstance(summary, dict) else {}
     result.checked = _count(summary.get("with_doi"))
     result.retraction_source = _text(summary.get("retraction_source") or "")
-    result.findings = list(findings or [])
+    result.findings = list(findings)
     return result
 
 
