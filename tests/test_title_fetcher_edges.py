@@ -11,11 +11,19 @@ locally).
 
 from __future__ import annotations
 
+import ipaddress
 import time
 
 import httpx
+import pytest
 
-from zotero_capture.title_fetcher import _clean_title, fetch_title
+from zotero_capture.title_fetcher import (
+    GuardedTransport,
+    UnsafeHostError,
+    _clean_title,
+    _resolve,
+    fetch_title,
+)
 
 URL = "https://fixturehost.org/page"
 
@@ -101,3 +109,95 @@ def test_cleaning_a_title_full_of_unclosed_markup_is_linear():
     assert hostile_s < max(benign_s, 1e-4) * _RATIO_LIMIT, (hostile_s, benign_s)
     # Positive control: real markup is still removed.
     assert _clean_title("H<sub>2</sub>O and <i>E. coli</i>") == "H2O and E. coli"
+
+
+# --- 2. an internationalised host is checked and pinned as itself ----------
+
+
+def _record_hops(hops: list[tuple[str, str, str | None]]):
+    def handler(request: httpx.Request) -> httpx.Response:
+        hops.append(
+            (
+                request.url.host,
+                request.headers["Host"],
+                request.extensions.get("sni_hostname"),
+            )
+        )
+        return httpx.Response(200)
+
+    return handler
+
+
+@pytest.mark.parametrize(
+    "url, a_label",
+    [
+        # IDNA 2008 (httpx, browsers) and IDNA 2003 (Python's "idna" codec,
+        # which socket.getaddrinfo and ssl apply to a str host) disagree on the
+        # deviation characters. faß.de and fass.de are separate registrations.
+        ("https://faß.de/x", "xn--fa-hia.de"),
+        ("https://βόλος.com/x", "xn--nxasmm1c.com"),
+        # Where the two agree, the guard still asks in the A-label form, which
+        # is what the DNS query carries anyway.
+        ("https://münchen.de/x", "xn--mnchen-3ya.de"),
+        # Positive control: an ASCII name passes through unchanged.
+        ("https://cdn.test-host/x", "cdn.test-host"),
+    ],
+)
+def test_the_guard_resolves_and_pins_the_host_the_url_names(url: str, a_label: str):
+    """The guard handed `url.host`, the Unicode form, to the resolver and to
+    TLS. Python encodes a str host with IDNA 2003, which maps `ß` to `ss`: the
+    check resolved fass.de, the connection was pinned to fass.de's address and
+    its certificate was verified for fass.de, while the Host header (from httpx,
+    IDNA 2008) named xn--fa-hia.de. The title of one site was fetched for
+    another's URL.
+    """
+    asked: list[str] = []
+    hops: list[tuple[str, str, str | None]] = []
+
+    def resolver(host: str):
+        asked.append(host)
+        return [ipaddress.ip_address("93.184.216.34")]
+
+    transport = GuardedTransport(httpx.MockTransport(_record_hops(hops)), resolve=resolver)
+    with httpx.Client(transport=transport) as client:
+        assert client.get(url).status_code == 200
+
+    assert asked == [a_label], "the guard resolved a different name than the URL's"
+    connected_to, host_header, sni = hops[0]
+    assert connected_to == "93.184.216.34"
+    assert host_header == a_label
+    assert sni == a_label, "TLS would verify the certificate of a different name"
+
+
+def test_the_stdlib_codec_really_does_name_a_different_host():
+    """Why the test above matters, executed rather than asserted from memory:
+    the codec socket and ssl apply to a str host maps faß.de onto fass.de,
+    while the URL itself (httpx, IDNA 2008) names xn--fa-hia.de."""
+    assert "faß.de".encode("idna") == b"fass.de"
+    assert httpx.URL("https://faß.de/").raw_host == b"xn--fa-hia.de"
+
+
+def test_the_real_resolver_answers_an_ascii_name():
+    """Positive control at the real boundary: `_resolve` drives the real
+    `socket.getaddrinfo`, and localhost answers from the hosts file offline."""
+    addresses = _resolve("localhost")
+    assert addresses and all(a.is_loopback for a in addresses)
+
+
+def test_a_name_the_codec_cannot_encode_is_refused_as_unresolvable():
+    """A 64-character label is a valid httpx URL, but Python's idna codec
+    raises UnicodeError on it before any lookup. That is not an OSError, so it
+    escaped the guard as a bare UnicodeError instead of UnsafeHostError, and
+    any caller that handles refusals by type saw a crash. Resolving the
+    A-label as bytes skips the codec; glibc rejects the label itself.
+    """
+    host = "a" * 64 + ".invalid"
+    with pytest.raises(OSError):
+        _resolve(host)
+
+    hops: list[tuple[str, str, str | None]] = []
+    transport = GuardedTransport(httpx.MockTransport(_record_hops(hops)))
+    with httpx.Client(transport=transport) as client:
+        with pytest.raises(UnsafeHostError, match="does not resolve"):
+            client.get(f"https://{host}/x")
+    assert hops == []

@@ -48,8 +48,27 @@ class UnsafeHostError(Exception):
 
 
 def _resolve(host: str) -> Sequence[IPAddress]:
-    """Every address a connection to `host` could actually land on."""
-    return [ipaddress.ip_address(info[4][0]) for info in socket.getaddrinfo(host, None)]
+    """Every address a connection to `host` (an A-label) could actually land on.
+
+    Passed to getaddrinfo as BYTES. Given a str, Python first encodes it with its
+    own "idna" codec, which is IDNA 2003: it maps the deviation characters (`ß`,
+    `ς`, ZWJ, ZWNJ) onto other letters, so `faß.de` would be looked up as
+    `fass.de`, a different registration, and it raises UnicodeError (not
+    OSError) on a label over 63 characters, which escaped the guard untyped.
+    """
+    return [
+        ipaddress.ip_address(info[4][0]) for info in socket.getaddrinfo(host.encode("ascii"), None)
+    ]
+
+
+def _a_label(url: httpx.URL) -> str:
+    """The URL's host exactly as it goes on the wire: httpx's IDNA 2008 A-label.
+
+    `url.host` is the Unicode form, for display. Anything that resolves or
+    verifies the name must use this one, or it can name a different host than
+    the Host header does.
+    """
+    return url.raw_host.decode("ascii")
 
 
 def _pin_to_address(request: httpx.Request, ip: IPAddress) -> httpx.Request:
@@ -60,8 +79,10 @@ def _pin_to_address(request: httpx.Request, ip: IPAddress) -> httpx.Request:
     Host header keeps it. And TLS must be negotiated and the certificate checked
     against the name, not the address, so it also goes in the sni_hostname
     extension — httpcore uses `sni_hostname or origin.host` as server_hostname.
+    The SNI name is the A-label: `ssl` IDNA-2003-encodes a str hostname, which
+    would verify `faß.de`'s connection against `fass.de`'s certificate.
     """
-    hostname = request.url.host
+    hostname = _a_label(request.url)
     authority = request.headers.get("Host") or request.url.netloc.decode("ascii")
     request.url = request.url.copy_with(host=str(ip))
     request.headers["Host"] = authority
@@ -94,7 +115,7 @@ class GuardedTransport(httpx.BaseTransport):
         self._resolve = resolve
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        host = request.url.host
+        host = _a_label(request.url)
         literal = parse_ip_literal(host)
         candidates: Sequence[IPAddress]
         if literal is not None:
