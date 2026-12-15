@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import ipaddress
 import re
 import socket
@@ -51,9 +52,21 @@ _URL_CHARS = (
 _URL_CHAR_RE = re.compile(f"[{_URL_CHARS}]")
 
 # linkify cannot see a bracketed IPv6 literal at all — it returns no match for
-# "https://[2001:db8::1]:8443/x" — so that form keeps its own pattern and is
-# taken out of the text before linkify runs.
+# "https://[2001:db8::1]:8443/x". This pattern describes the form; it does NOT
+# decide where such a URL ends (see `_linkify_view`).
 IPV6_URL_RE = re.compile(rf"https?://\[[0-9A-Fa-f:.]+\](?::\d+)?[{_URL_CHARS}]*", re.IGNORECASE)
+
+# The bracketed host alone, which `_linkify_view` stands a plain name in for.
+_IPV6_HOST_RE = re.compile(r"(?:(?<=http://)|(?<=https://))\[[0-9A-Fa-f:.]+\]", re.IGNORECASE)
+
+# A host written fully qualified ("en.wikipedia.org./wiki/X") whose root dot is
+# followed by the rest of the address. linkify ends the match AT that dot, which
+# stores the site's front page: a real address, and not the one cited. Only the
+# dot is matched, and only before a delimiter that cannot end a sentence.
+_FQDN_DOT_RE = re.compile(
+    r"(?:(?<=http://)|(?<=https://))(?:[^\s/?#@\[\]]*@)?[^\s/?#:@\[\]]*[^\s/?#:@\[\].](\.)(?=[/?#:])",
+    re.IGNORECASE,
+)
 
 # Kept for callers and tests that still ask "what shape is a URL": it is no
 # longer the tokenizer.
@@ -108,7 +121,13 @@ _UNCITED_INLINE = frozenset({"code_inline"})
 
 # href from a raw HTML anchor. Deliberately narrow: only <a href=...>, only
 # quoted, because a bare attribute value has no reliable end in a fragment.
-_HTML_HREF_RE = re.compile(r"""<a\s[^>]*?href\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
+#
+# The attribute NAME must start after whitespace, or "data-href" is read as the
+# href; and a value ends only at its OWN quote, or the apostrophe in
+# "People's_Republic_of_China" ends a double-quoted one.
+_HTML_HREF_RE = re.compile(
+    r"""<a\s[^>]*?(?<=\s)href\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.IGNORECASE
+)
 
 # This plugin's own reports list URLs it already holds, and the Stop hook reads
 # Claude's output — so displaying a report re-captured everything in it, stamping
@@ -341,7 +360,12 @@ def extract_urls(text: str) -> list[str]:
                 # An anchor RENDERS as a hyperlink, so it cites a source; it is
                 # not a literal the way a code span is. Only the href is taken —
                 # the tag's other attributes are markup, not citations.
-                for href in _HTML_HREF_RE.findall(child.content):
+                for double, single in _HTML_HREF_RE.findall(child.content):
+                    # An attribute value's character references are decoded by
+                    # every browser, exactly as CommonMark decodes a link
+                    # destination's: "&amp;" in an href is "&", and kept literal
+                    # it names a query field "amp;b" that nobody cited.
+                    href = html.unescape(double or single)
                     if href.lower().startswith(("http://", "https://")):
                         if _destination_is_citable(href):
                             emit(href)
@@ -355,38 +379,48 @@ def extract_urls(text: str) -> list[str]:
     return seen
 
 
+def _ipv6_stand_in(length: int) -> str:
+    """A plain hostname exactly `length` characters long, labels under 64."""
+    name = ("x" * 62 + ".") * (length // 63 + 1)
+    name = name[:length]
+    return name[:-1] + "x" if name.endswith(".") else name
+
+
+def _linkify_view(text: str) -> str:
+    """`text` as linkify should see it: same length, same characters outside hosts.
+
+    linkify does not recognise a bracketed IPv6 host, and it ends a match at a
+    fully qualified host's root dot. Both used to be worked around beside it, and
+    the IPv6 workaround decided the URL's END with a character class -- the
+    approach the header above records shipping three silent corruptions, which
+    all survived in that branch: an ideographic or thin space let the next word
+    in, a curly, angle or corner closing quote was absorbed, and a template
+    brace or an unbalanced "(" was cut at instead of refused.
+
+    So nothing decides an extent here. Each such host is replaced by a plain name
+    of the SAME LENGTH, linkify draws every boundary by its one set of rules, and
+    the caller slices the ORIGINAL text at the offsets it returns. Every later
+    step trims only from the end and stops before a host, so the original's
+    brackets and dot are never trimmed.
+    """
+    text = _IPV6_HOST_RE.sub(lambda m: _ipv6_stand_in(len(m.group(0))), text)
+    return _FQDN_DOT_RE.sub(lambda m: m.group(0)[:-1] + "x", text)
+
+
 def bare_urls(text: str) -> list[str]:
-    """Every URL this text CITES in prose, with its extent decided by linkify.
+    """Every URL this text CITES in prose, in order, with its extent decided by linkify.
 
-    Order matters. A bracketed IPv6 literal is taken first and blanked out,
-    because linkify does not recognise that form at all and would otherwise
-    leave the URL uncaptured — the same class of loss as the "]" truncation that
-    once stored every IPv6 URL as "https://[::1".
-
-    Each match is then sliced out of the ORIGINAL text, so nothing is
-    re-encoded, and put through three steps that linkify does not do:
+    linkify runs over `_linkify_view(text)`, in which a bracketed IPv6 host (a
+    form linkify cannot see at all) and a fully qualified host's root dot (which
+    linkify ends a match at) are stood in for by plain names of the same length.
+    Each match is then sliced out of the ORIGINAL text at the same offsets, so
+    nothing is re-encoded, and put through three steps that linkify does not do:
     a paired closing quote is dropped, sentence punctuation is trimmed, and the
     result must pass the URI grammar or it is discarded rather than stored.
     """
     text = strip_ansi(text)
     found: list[str] = []
-    masked = list(text)
-    for match in IPV6_URL_RE.finditer(text):
-        # Trim only what follows the bracket. "]" is sentence punctuation to
-        # `_trim_prose_url`, so trimming the whole match cut the closing bracket
-        # off a URL that ended there: "https://[2001:db8::1]" was emitted as
-        # "https://[2001:db8::1" -- the very truncation this branch exists to
-        # stop, and a string `urlsplit` raises on, which took the whole message's
-        # capture down with it (#53). The grammar check below is the one the
-        # linkify branch already applies: "[0]" matches the pattern and is no
-        # address.
-        url = match.group(0)
-        authority_end = url.index("]") + 1
-        url = url[:authority_end] + _trim_prose_url(url[authority_end:])
-        if is_storable_url(url):
-            found.append(url)
-        masked[match.start() : match.end()] = " " * (match.end() - match.start())
-    scan = "".join(masked)
+    scan = _linkify_view(text)
 
     for match in _LINKIFY.match(scan) or []:
         raw = scan[match.index : match.last_index]
@@ -414,8 +448,11 @@ def bare_urls(text: str) -> list[str]:
             continue
         raw = _strip_paired_closer(scan, match.index, raw)
         raw = _trim_prose_url(strip_illegal_tail(raw))
-        if is_storable_url(raw):
-            found.append(raw)
+        # Each step above only shortened `raw` from the end, so the address is
+        # the original text over the same span.
+        url = text[match.index : match.index + len(raw)]
+        if is_storable_url(url):
+            found.append(url)
     return found
 
 
@@ -596,9 +633,17 @@ def _trim_prose_url(url: str) -> str:
     extent already decided by the parser, and trimming it would corrupt a
     destination that legitimately ends in one of these characters.
     """
-    url = url.rstrip(TRAILING_PUNCT)
-    while url.endswith(")") and url.count("(") < url.count(")"):
-        url = url[:-1]
+    # One loop for both rules. Run one after the other, whichever went second
+    # left the other's character behind: "…/A.)" came out as "…/A.".
+    opens, closes = url.count("("), url.count(")")
+    while url:
+        if url[-1] in TRAILING_PUNCT:
+            url = url[:-1]
+        elif url[-1] == ")" and opens < closes:
+            url = url[:-1]
+            closes -= 1
+        else:
+            break
     return url
 
 
@@ -674,7 +719,10 @@ def is_excluded(url: str) -> bool:
     parts = split_url(url)
     if parts is None:
         return True  # no authority a client could parse: no host, as below
-    host = (parts.hostname or "").lower()
+    # "localhost." is the fully qualified spelling of "localhost": the same name
+    # to a resolver. Compared literally, one trailing dot walked a tailnet host,
+    # a reserved name, a private IP and every other rule below past capture.
+    host = (parts.hostname or "").lower().rstrip(".")
     if not host:
         return True
     if host in EXCLUDE_HOSTS_EXACT or host in EXCLUDE_INFRA_HOSTS:
@@ -759,7 +807,17 @@ HEAD_SNIFF_BYTES = 65_536
 # `<base href=...>`. The document's own statement of the address its relative
 # links resolve against -- the mechanism HTML provides for saying "this is where
 # I am", and therefore evidence rather than a sniff of page text.
-_BASE_HREF = re.compile(rb"""<base[^>]*?\shref\s*=\s*["']([^"']+)""", re.I)
+#
+# Evidence only when it IS an element. A base tag inside a comment, a script
+# string, a stylesheet or an inert <template> states nothing, and reading it
+# manufactured a refusal of a page that was served perfectly well. The scan
+# below steps over those by position, so it stays linear in the head however
+# many unclosed openers a hostile page carries.
+_HEAD_TOKEN = re.compile(rb"<!--|<(script|style|template)(?=[\s/>])|<base(?=[\s/>])", re.I)
+_RAW_TEXT_END = {
+    name: re.compile(rb"</" + name + rb"\s*>", re.I) for name in (b"script", b"style", b"template")
+}
+_BASE_HREF_ATTR = re.compile(rb"""\shref\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.I)
 
 
 def site_of(url: str) -> str:
@@ -778,9 +836,12 @@ def site_of(url: str) -> str:
     parts = split_url(url)
     if parts is None:
         return ""
-    host = parts.netloc.lower().partition(":")[0]
-    parts = [x for x in host.split(".") if x]
-    return ".".join(parts[-2:]) if len(parts) >= 2 else host
+    # The host, not the netloc split at ":": that read "user:pw@example.org" as
+    # the site "user", so a page fetched with userinfo disowned its own <base>,
+    # and every IPv6 host as the site "[2606".
+    host = parts.hostname or ""
+    labels = [x for x in host.split(".") if x]
+    return ".".join(labels[-2:])
 
 
 def declared_base(head: bytes) -> str:
@@ -789,10 +850,30 @@ def declared_base(head: bytes) -> str:
     Empty is the overwhelming majority: of 40 pages sampled across 40 hosts from
     rows that had hashed successfully, 37 carried no `<base>` at all.
     """
-    found = _BASE_HREF.search(head)
-    if not found:
-        return ""
-    return found.group(1).decode("utf-8", "replace").strip()
+    pos = 0
+    while (token := _HEAD_TOKEN.search(head, pos)) is not None:
+        if token.group(0).startswith(b"<!--"):
+            end = head.find(b"-->", token.end())
+            if end < 0:
+                return ""  # an unterminated comment runs to the end of the input
+            pos = end + 3
+        elif token.group(1):
+            close = _RAW_TEXT_END[token.group(1).lower()].search(head, token.end())
+            if close is None:
+                return ""  # so does an unterminated script, style or template
+            pos = close.end()
+        else:
+            end = head.find(b">", token.end())
+            if end < 0:
+                return ""  # a tag cut off by the end of the input is no element
+            # HTML takes the first base element that HAS an href; a target-only
+            # base does not stop the search.
+            href = _BASE_HREF_ATTR.search(head, token.end(), end)
+            if href is not None:
+                value = href.group(1) if href.group(1) is not None else href.group(2)
+                return value.decode("utf-8", "replace").strip()
+            pos = end + 1
+    return ""
 
 
 def document_disowns(head: bytes, answered_by: str) -> str:
