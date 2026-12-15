@@ -99,6 +99,34 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### The operation journal could hide an interrupted run, and one bad line broke the health check
+
+Each was reproduced against the unchanged `opjournal.py` before anything was
+changed; `tests/test_opjournal.py` holds one test per defect.
+
+- **A torn write swallowed the next run's start.** A run killed mid-write
+  leaves a final line with no newline; the next run's start record was
+  appended onto that line, the two parsed as one bad line, and both were
+  skipped. If that next run was also interrupted, `unfinished_operations`, and
+  so the SessionStart health check, never reported it. A record is now written
+  on a fresh line, so only the torn record is lost. Journals already damaged
+  this way are not repaired.
+- **One corrupt line hid every interruption.** A line that was JSON but not an
+  object (`[]`, `null`, `42`), an object with an unhashable `op_id`, a step with
+  no `target`, or a line nested past the recursion limit raised out of
+  `unfinished_operations` and crashed the health check (exit 3). The bad line is
+  now skipped and the rest of the journal is read.
+- **"Newest first" sorted on local wall-clock text.** The order was wrong after
+  a clock change or a time-zone move, and oldest-first for runs that started in
+  the same second. It is now journal order, which is the order the runs started.
+- **A journal rotated away between the existence check and the read** raised
+  `FileNotFoundError`; it now reads as empty. A journal that is there and
+  cannot be read still raises.
+- **The end record depended on the exception being printable.** A body
+  exception whose `__str__` raised left no end record, so the run read as
+  interrupted forever. A step whose record could not be written was still
+  counted in the end record's `steps`.
+
 ### Five inputs the fuzzer found raised instead of answering (#53)
 
 All five reproduced on 0.66.0 before anything was changed.
