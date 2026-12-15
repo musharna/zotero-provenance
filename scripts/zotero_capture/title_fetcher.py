@@ -177,11 +177,42 @@ def build_fetch_client(
     )
 
 
-_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+# "A whole title has arrived" -- an opening <title ...> followed by a closing
+# </title> -- decided in linear time. It was one regex, `<title[^>]*>.*?</title>`,
+# searched over the whole buffer after every chunk: with no closing tag, every
+# `<title` in the buffer starts a scan to its end, so 64 KiB of `<title>` took
+# 2 s per search, a 433-byte gzip body inflating to one 256 KiB chunk took
+# 29.9 s, and the deadline is only read between chunks. Only the FIRST opener
+# needs examining: its tag ends at the first `>` after it, and any later
+# opener's tag ends no earlier, so if no closer follows the first opener's tag,
+# none follows any later one's. Same verdict and same span as that regex, one
+# pass each.
+_TITLE_OPEN_RE = re.compile(r"<title", re.IGNORECASE)
+_TITLE_OPEN_BYTES_RE = re.compile(rb"<title", re.IGNORECASE)
+_TAG_REST_RE = re.compile(r"[^>]*>")
+_TAG_REST_BYTES_RE = re.compile(rb"[^>]*>")
+_TITLE_CLOSE_RE = re.compile(r"</title>", re.IGNORECASE)
+_TITLE_CLOSE_BYTES_RE = re.compile(rb"</title>", re.IGNORECASE)
 
-# The same pattern over bytes, used as the streaming stop condition: it is the
-# test for "a whole title has arrived", not merely "some closing tag has".
-_TITLE_BYTES_RE = re.compile(rb"<title[^>]*>.*?</title>", re.IGNORECASE | re.DOTALL)
+
+def _whole_title_span(text: str | bytes | bytearray) -> tuple[int, int] | None:
+    """(start, end) of the inner source of the first whole <title> element, or
+    None if no opening tag is followed by a closing one."""
+    if isinstance(text, str):
+        opener, rest, closer = _TITLE_OPEN_RE, _TAG_REST_RE, _TITLE_CLOSE_RE
+    else:
+        opener, rest, closer = _TITLE_OPEN_BYTES_RE, _TAG_REST_BYTES_RE, _TITLE_CLOSE_BYTES_RE
+    start = opener.search(text)
+    if start is None:
+        return None
+    tag = rest.match(text, start.end())
+    if tag is None:
+        return None
+    end = closer.search(text, tag.end())
+    if end is None:
+        return None
+    return tag.end(), end.start()
+
 
 # Some hosts serve identifiers, not web pages: a DOI, an arXiv id, a PMID, a repo
 # path. Each has an authoritative metadata API, and the HTML behind it is slower
@@ -195,8 +226,11 @@ _CSL_ACCEPT = "application/vnd.citationstyles.csl+json"
 # 10.1101/2024.01.15.575765 -> "Combining RAS\n <sup>G12C</sup>\n (ON)").
 # Only these tags are stripped, never a bare "<": a title may legitimately read
 # "Cost < 5% of baseline", and eating that would corrupt real metadata.
+# The attributes are `[^<>]*`, not `[^>]*`: a tag cannot contain `<`, and with
+# `[^>]*` every unclosed `<sup` scanned to the end of the title, which made a
+# title of them quadratic to clean (240 KB: 5 s, after the read deadline).
 _MARKUP_RE = re.compile(
-    r"</?(?:sup|sub|i|b|em|strong|span|scp|sc|inf|u|tt|small|br|p|mml:[a-z]+)\b[^>]*>",
+    r"</?(?:sup|sub|i|b|em|strong|span|scp|sc|inf|u|tt|small|br|p|mml:[a-z]+)\b[^<>]*>",
     re.IGNORECASE,
 )
 _WS_RE = re.compile(r"\s+")
@@ -400,7 +434,7 @@ def _fetch_title_raw(url: str, *, client: httpx.Client | None = None) -> str:
                 # </TITLE> stops the read, and a stray "</title>" inside a script
                 # cannot stop it early, because there is no opening tag in front
                 # of it to complete the pattern.
-                if not complete and _TITLE_BYTES_RE.search(buffer):
+                if not complete and _whole_title_span(buffer) is not None:
                     complete = True
                 # Reading does not stop at the title any more. Whether these
                 # bytes are the resource at all is decided from how much prose
@@ -462,9 +496,10 @@ def _fetch_title_raw(url: str, *, client: httpx.Client | None = None) -> str:
                     return text
         except Exception as e:
             logger.debug("bs4 parse failed for %s: %s", url, e)
-            m = _TITLE_RE.search(body.decode("utf-8", errors="replace"))
-            if m:
-                return m.group(1).strip()
+            text = body.decode("utf-8", errors="replace")
+            span = _whole_title_span(text)
+            if span is not None:
+                return text[span[0] : span[1]].strip()
         return url
     except (httpx.HTTPError, OSError) as e:
         logger.debug("title fetch failed for %s: %s", url, e)
