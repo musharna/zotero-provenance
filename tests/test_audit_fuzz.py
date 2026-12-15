@@ -1021,7 +1021,7 @@ def test_journal_reader_answers_every_fuzzed_well_shaped_event(tmp_path: Path):
     strict=True,
     raises=(AttributeError, KeyError, TypeError),
     reason="one valid-JSON journal line of an unexpected shape raises out of "
-    "opjournal.unfinished_operations (opjournal.py:136, :157, :160), so the "
+    "opjournal.unfinished_operations (opjournal.py:136, :140, :158, :161), so the "
     "health check cannot report interrupted runs",
 )
 def test_one_odd_journal_line_does_not_hide_the_unfinished_run(tmp_path: Path, case: str):
