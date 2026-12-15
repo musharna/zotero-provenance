@@ -127,6 +127,25 @@ All five reproduced on 0.66.0 before anything was changed.
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
 
+### `retire_rows`: the plan a person reviews before `--apply`
+
+All three reproduced on 0.66.0 before anything was changed.
+
+- **The plan printed terminal control sequences raw.** One reason a row is
+  retired is "control character, from pasted terminal output", and the dry run
+  then wrote that output back to a terminal: a row could erase its own plan line
+  (`ESC[2K` + `CR`), write the reader's clipboard (OSC 52), or, with a bidi
+  override, show a different address from the one `--apply` trashes. Anything
+  `str.isprintable` rejects is now shown as its Python escape (`\x1b`,
+  `‮`); printable non-ASCII is printed as written.
+- **One unreadable row stopped every retirement.** A `url_canonical` that is not
+  UTF-8 made sqlite3 raise for the whole read, and a BLOB or NULL one raised in
+  the planner, so neither the dry run nor `--apply` could act on any row. Such a
+  row is now counted, reported and left alone.
+- **`--apply` left two database connections open per row.** The factory handed
+  to the apply pass returned a bare connection, whose `with` commits but does
+  not close. It now closes as well.
+
 ## 0.66.0 — 2026-11-15
 
 ### The lock kept a soupsieve with four advisories for Pythons this project still claimed; the floor is now 3.11.5
