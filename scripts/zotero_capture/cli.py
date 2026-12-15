@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import logging
 import os
@@ -60,11 +61,25 @@ def install_termination_handler() -> None:
 # fetch or API call must end in the same cleanup a hook timeout gets. The
 # environment override exists so the end-to-end test can drive the real hook into it.
 WORKER_DEADLINE_S = 120
+# signal.alarm takes a C int; a larger value raises OverflowError.
+_ALARM_MAX_S = 2**31 - 1
 
 
 def _worker_deadline() -> int:
+    """The override if `signal.alarm` can arm it, else WORKER_DEADLINE_S. Total.
+
+    Read in the worker after the hook has returned, where nothing catches a
+    ValueError or OverflowError. `str.isdigit` admitted "²" (which `int` refuses),
+    and neither a 5000-digit value (`int`'s limit) nor 2**31 (`alarm`'s) was
+    bounded, so each of those killed the worker and lost the citation.
+    `isdecimal` is exactly the set `int` accepts; the length check keeps `int`
+    under its digit limit.
+    """
     raw = os.environ.get("ZOTERO_CAPTURE_WORKER_DEADLINE_S", "")
-    return int(raw) if raw.isdigit() and int(raw) > 0 else WORKER_DEADLINE_S
+    if not raw.isdecimal() or len(raw) > len(str(_ALARM_MAX_S)):
+        return WORKER_DEADLINE_S
+    value = int(raw)
+    return value if 0 < value <= _ALARM_MAX_S else WORKER_DEADLINE_S
 
 
 def _on_deadline(_signum: int, _frame: object) -> None:
@@ -339,6 +354,22 @@ def _emit_log(
         fh.write(json.dumps(obj) + "\n")
 
 
+def _read_message_stdin() -> str:
+    """The message on stdin, with an undecodable byte costing only that byte.
+
+    A strict decoder (any UTF-8 locale) raised on one bad byte and lost every
+    citation in the message; on the --detach path the read is the first thing
+    main does, so it escaped as a traceback. The stream's own encoding is kept;
+    only its error handling changes. A closed stdin (`<&-`) is no message.
+    """
+    stream = sys.stdin
+    if stream is None:
+        return ""
+    if isinstance(stream, io.TextIOWrapper):
+        stream.reconfigure(errors="replace")
+    return stream.read()
+
+
 def run_capture(
     *,
     message: str | None,
@@ -358,7 +389,7 @@ def run_capture(
     # The flag names the source. Before 0.60.0 stdin was read whenever
     # `--message` was absent and the flag itself was never consulted; both
     # hooks passed it on every fire.
-    text: str = sys.stdin.read() if (message_from_stdin or message is None) else message
+    text: str = _read_message_stdin() if (message_from_stdin or message is None) else message
     # Read the authorisation state BEFORE the work it authorises.
     pinned_root = _observed_pinned_root()
     # Created BEFORE the work it names. It used to be minted inside _emit_log,
@@ -446,9 +477,18 @@ def run_triage(
             sys.stderr.write(f"zotero-provenance: {e}\n")
             return 2
     canon = canonicalize(url)
+    if not canon:
+        sys.stderr.write("zotero-provenance: no URL given to triage\n")
+        return 2
     row = lookup_url(db_path, canon)
     if row is None:
         sys.stderr.write(f"URL not found in capture cache: {canon}\n")
+        return 2
+    if not row["zotero_key"]:
+        # A claim whose POST has not landed (or never will): the row exists,
+        # the item does not. An empty key made add_tags GET `/items/`, the
+        # LIST endpoint, and crash on its body.
+        sys.stderr.write(f"URL has no Zotero item yet (capture still in flight): {canon}\n")
         return 2
     zotero.add_tags(row["zotero_key"], ["triaged"])
     return 0
@@ -462,39 +502,44 @@ def main(argv: list[str] | None = None) -> int:
     configure_hook_logging()
     install_termination_handler()
     args = build_parser().parse_args(argv)
+    # `/triage` with no argument passes `--triage ""`. It is still a triage:
+    # dispatching on truthiness ran it as a CAPTURE of stdin and exited 0.
+    triage = args.triage is not None
 
-    if args.detach and args.triage is None:
-        # Read the message while the hook's stdin still holds it; the worker's
-        # stdin is /dev/null.
-        if args.message_from_stdin or args.message is None:
-            args.message = sys.stdin.read()
-            args.message_from_stdin = False
+    # The guard starts here, not after load_config: the SIGTERM handler above
+    # can raise HookTerminated at any point from now on, and the stdin read and
+    # the fork below can raise too. Each used to escape as a traceback.
+    try:
+        if args.detach and not triage:
+            # Read the message while the hook's stdin still holds it; the worker's
+            # stdin is /dev/null.
+            if args.message_from_stdin or args.message is None:
+                args.message = _read_message_stdin()
+                args.message_from_stdin = False
+            try:
+                if _detach():
+                    return 0
+            except OSError as e:
+                # Recorded, then the capture runs inline under the hook's budget as it
+                # did before #43: a lost fork must not also lose the citation.
+                _emit_bootstrap_event("detach-failed", f"{type(e).__name__}: {e}")
+
         try:
-            if _detach():
-                return 0
-        except OSError as e:
-            # Recorded, then the capture runs inline under the hook's budget as it
-            # did before #43: a lost fork must not also lose the citation.
-            _emit_bootstrap_event("detach-failed", f"{type(e).__name__}: {e}")
+            config = load_config()
+        except ConfigError as e:
+            # Loud on stderr (the hook appends stderr to the capture log) but never
+            # non-zero from a hook path: a misconfigured plugin must not block a turn.
+            sys.stderr.write(f"zotero-provenance: {e}\n")
+            _emit_bootstrap_event("configuration-error", str(e))
+            return 1 if triage else 0
 
-    try:
-        config = load_config()
-    except ConfigError as e:
-        # Loud on stderr (the hook appends stderr to the capture log) but never
-        # non-zero from a hook path: a misconfigured plugin must not block a turn.
-        sys.stderr.write(f"zotero-provenance: {e}\n")
-        _emit_bootstrap_event("configuration-error", str(e))
-        return 0 if args.triage is None else 1
+        db_path = Path(args.db_path) if args.db_path else config.db_path
+        log_path = Path(args.log_path) if args.log_path else config.log_path
 
-    db_path = Path(args.db_path) if args.db_path else config.db_path
-    log_path = Path(args.log_path) if args.log_path else config.log_path
-
-    try:
-        # Inside the try: the slug reads the filesystem, and anything that can
-        # raise must reach the handler below rather than take the hook down.
+        # The slug reads the filesystem; inside the guard like everything else.
         project = args.project or derive_slug(args.cwd)
         with build_client(config) as zotero:
-            if args.triage:
+            if triage:
                 return run_triage(
                     url=args.triage,
                     db_path=db_path,
@@ -539,7 +584,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as e:
         logging.exception("zotero-provenance capture failed")
         _emit_bootstrap_event("capture-bootstrap-error", f"{type(e).__name__}: {e}")
-        return 0 if args.triage is None else 1
+        return 1 if triage else 0
 
 
 if __name__ == "__main__":

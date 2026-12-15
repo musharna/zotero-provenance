@@ -99,6 +99,29 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### `cli.py`: an empty `/triage` ran a capture, and five inputs escaped the hook's guard
+
+All reproduced on 0.66.0 before anything was changed; each has a test seen failing
+there, beside a positive control (`tests/test_cli_correctness.py`).
+
+- **`/triage` with no argument ran a capture and reported success.** The command
+  passes `--triage "$ARGUMENTS"`, and `main` dispatched on the truthiness of the
+  value, so `--triage ""` fell through to the capture path: it read stdin, wrote a
+  capture line and exited 0. It is now a triage that exits 2 with `no URL given`.
+- **Triaging a URL whose capture was still in flight crashed.** A claimed row has
+  an empty item key until its POST lands; that key made `add_tags` fetch the item
+  *list* and fail on it, recorded as a `capture-bootstrap-error`. It now exits 2
+  saying the URL has no Zotero item yet.
+- **One undecodable byte on stdin lost the whole message**, and under `--detach`
+  (both hooks) escaped as a traceback. That byte now reads as U+FFFD and the
+  message's citations are captured. A closed stdin is an empty message.
+- **`ZOTERO_CAPTURE_WORKER_DEADLINE_S` values that `int()` or `signal.alarm`
+  refuse** (`²`, 5000 digits, 2**31 and up) killed the detached worker after the
+  hook had returned. They now fall back to the 120 s default, as `0` already did.
+- **A SIGTERM between installing the handler and loading the config** escaped
+  `main` as a traceback instead of the `hook-terminated` refusal; the guard now
+  starts right after the handler is installed.
+
 ### Five inputs the fuzzer found raised instead of answering (#53)
 
 All five reproduced on 0.66.0 before anything was changed.
