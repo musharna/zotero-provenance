@@ -127,6 +127,29 @@ All five reproduced on 0.66.0 before anything was changed.
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
 
+### `corroborate_github`: one row could cost the run, and one could be "corroborated" by the token's own account
+
+All reproduced against `github_visibility.py` as it stood before the change.
+
+- **`github.com/../user` was asked as a repository.** "." and ".." passed the
+  name pattern, and httpx resolves them as path segments, so the request went to
+  `api.github.com/user` (the token's own account, which answers 200) and a dead
+  link was downgraded to `not_visible`. Names are now checked as names (no dot
+  segments, GitHub's 39/100-character caps) both where a URL is read and where
+  the request is built.
+- **One unparseable `gone` row aborted the command before anything was asked.**
+  `repo_slug` called `urlsplit` bare, which raises on `https://[::1`; it now goes
+  through the shared `split_url` and answers None.
+- **One timed-out request lost every answer already collected.** A transport
+  error, or the address guard refusing api.github.com when DNS fails, raised out
+  of the loop that applies nothing until it ends. It is now UNKNOWN for that repo,
+  which is what the module documented, and the run carries on.
+- **A token that could not be sent crashed instead of meaning "no token".**
+  A non-ASCII `GITHUB_TOKEN` (a pasted zero-width space) raised UnicodeEncodeError
+  on the first request, and `gh` output that was not UTF-8 raised from
+  `read_token`. Both now read as no token, with a warning that names the source
+  and never the value; a bad `GITHUB_TOKEN` is not swapped for `gh`'s login.
+
 ## 0.66.0 — 2026-11-15
 
 ### The lock kept a soupsieve with four advisories for Pythons this project still claimed; the floor is now 3.11.5
