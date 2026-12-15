@@ -127,6 +127,27 @@ All five reproduced on 0.66.0 before anything was changed.
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
 
+### `drain_queue` reported sources as recovered that nothing had written
+
+Each reproduced on 0.66.0 with the Zotero client mocked, before anything was
+changed.
+
+- **A refused replay dequeued the entry.** Run from a stale plugin root, every
+  replay was refused before a URL was read, so it carried no error, and the drain
+  called that "recovered" and deleted the only record that a capture was owed.
+  One run emptied the whole queue. A refusal now leaves the entry queued and
+  uncounted.
+- **A replay that wrote a different URL counted as recovering the queued one.**
+  The drain replays the canonical URL as a bare message, and extraction trims
+  trailing punctuation that a markdown link had kept: `https://host/a.` was
+  queued, `https://host/a` was written, and `https://host/a.` was dequeued. An
+  entry is now recovered only when the index holds a Zotero item for that exact
+  URL; a URL that has since become excluded is still dropped, as before.
+- **The attempt limit held only for Zotero API errors.** A replay that raised,
+  hit an unexpected error or wrote nothing was never counted, so the entry was
+  retried on every run and never abandoned. The drain now counts the attempt
+  when nothing else has.
+
 ## 0.66.0 — 2026-11-15
 
 ### The lock kept a soupsieve with four advisories for Pythons this project still claimed; the floor is now 3.11.5
