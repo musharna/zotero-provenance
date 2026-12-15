@@ -22,10 +22,15 @@ thing that can be wrong about a source, filed under provenance.
 
 from __future__ import annotations
 
+import html
 import re
 import sqlite3
+import unicodedata
+from array import array
 from contextlib import closing
+from functools import lru_cache
 from pathlib import Path
+from urllib.parse import quote
 
 from .sqlite_cache import _connect
 
@@ -48,18 +53,175 @@ CLAIMS_PER_URL = 50
 # a heuristic that reads a stored sentence is preferable to one that guesses.
 _LEFT_BOUNDARY = re.compile(r"[.!?]\s|\n")
 _HAS_WORD = re.compile(r"\w")
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+
+# Where a written URL may be said to END. A character from _URL_BODY straight
+# after it means the URL goes on (`.../2101.00001` inside `.../2101.00001v2`);
+# sentence punctuation means it goes on only if a URL character follows the run
+# (`.../x.pdf`, `...?q=1`) and not if prose does (`.../x.`, `(.../x)`). Before
+# it, an ASCII URL character means it is the tail of another URL, as the
+# original is inside a Wayback link.
+_URL_BODY = re.compile(r"[\w/\-~%#=&+@$]")
+_URL_BEFORE = re.compile(r"[A-Za-z0-9_/\-~%#=&+@$.]")
+_PROSE_TAIL = re.compile(r"""[.,;:!?'")\]}*]+""")
+
+# The rewrites markdown-it applies to a link destination before capture sees
+# it: entity references are decoded, a backslash before ASCII punctuation is
+# dropped, characters outside its safe set are percent-encoded (a `%` is kept
+# only before two hex digits), and an IDN host is punycoded. A bare URL found
+# in prose is decoded but not encoded.
+_ENTITY = re.compile(r"&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
+_ASCII_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
+_HEX = frozenset("0123456789abcdefABCDEF")
+_ENCODER_KEEPS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789;/?:@&=+$,-_.!~*'()#"
+)
+_PUNYCODE_LABEL = re.compile(r"(?i)(?<![\w-])xn--[a-z0-9-]+")
+
+
+def _encoded(unit: str, following: str) -> str:
+    """`unit` as markdown-it's link encoder writes it; `following` is the text after."""
+    out: list[str] = []
+    for k, char in enumerate(unit):
+        ahead = (unit[k + 1 :] + following)[:2]
+        if char in _ENCODER_KEEPS or (char == "%" and len(ahead) == 2 and set(ahead) <= _HEX):
+            out.append(char)
+        else:
+            try:
+                out.append(quote(char, safe=""))
+            except UnicodeError:  # a lone surrogate has no UTF-8 spelling
+                out.append(char)
+    return "".join(out)
+
+
+@lru_cache(maxsize=2)
+def _rewritten(message: str, encode: bool) -> tuple[str, array[int]]:
+    """`message` as the extractor would spell it, and where each part came from.
+
+    Returns the rewritten text and, for each of its indices (and its end), the
+    index in `message` that a unit starting there came from, or -1 inside a
+    unit (one written character can become several). Built once per message,
+    and only when a URL is not written verbatim, so each lookup is a `find`.
+    """
+    out: list[str] = []
+    offsets: array[int] = array("q")
+    i = 0
+    while i < len(message):
+        char, width = message[i], 1
+        entity = _ENTITY.match(message, i) if char == "&" else None
+        if entity is not None:
+            char, width = html.unescape(entity.group()), entity.end() - i
+        elif char == "\\" and i + 1 < len(message) and message[i + 1] in _ASCII_PUNCT:
+            char, width = message[i + 1], 2
+        if encode:
+            char = _encoded(char, message[i + width : i + width + 2])
+        offsets.append(i)
+        offsets.extend([-1] * (len(char) - 1))
+        out.append(char)
+        i += width
+    offsets.append(len(message))
+    return "".join(out), offsets
+
+
+def _authority_end(raw: str, host_start: int) -> int:
+    """Index of the first `/`, `?` or `#` at or after `host_start`, else len(raw)."""
+    ends = [found for found in (raw.find(stop, host_start) for stop in "/?#") if found >= 0]
+    return min(ends, default=len(raw))
+
+
+def _decode_punycode(raw: str) -> str:
+    """`raw` with each punycoded host label written back in Unicode."""
+    scheme_end = raw.find("://")
+    if scheme_end < 0:
+        return raw
+    host_start = scheme_end + 3
+    host_end = _authority_end(raw, host_start)
+
+    def decoded(label: re.Match[str]) -> str:
+        try:
+            return label.group()[4:].encode("ascii").decode("punycode")
+        except UnicodeError:
+            return label.group()
+
+    host = _PUNYCODE_LABEL.sub(decoded, raw[host_start:host_end])
+    return raw[:host_start] + host + raw[host_end:]
+
+
+def _is_whole(message: str, start: int, end: int) -> bool:
+    """True if the URL written at [start, end) is not part of a longer one."""
+    if start > 0 and _URL_BEFORE.match(message, start - 1):
+        return False
+    if end >= len(message):
+        return True
+    if _URL_BODY.match(message, end):
+        return False
+    tail = _PROSE_TAIL.match(message, end)
+    if tail is None:
+        return True
+    return tail.end() >= len(message) or not _URL_BODY.match(message, tail.end())
+
+
+def _locate(message: str, raw_url: str) -> tuple[int, int] | None:
+    """The span where `raw_url` is first written as a URL of its own.
+
+    Capture hands over the URL as the extractor SPELLED it, which is not always
+    a substring of the message, and a plain substring search also finds it
+    inside a longer URL written earlier. A verbatim mention is looked for
+    first; only if none is a whole URL is the message rewritten the way the
+    extractor rewrites a URL and searched again. If no mention is a whole URL,
+    the first one found is used, as before.
+    """
+    first: tuple[int, int] | None = None
+    at = message.find(raw_url)
+    while at >= 0:
+        end = at + len(raw_url)
+        if _is_whole(message, at, end):
+            return at, end
+        first = first or (at, end)
+        at = message.find(raw_url, at + 1)
+    scheme_end = raw_url.find("://")
+    spellings = list(dict.fromkeys([raw_url, _decode_punycode(raw_url)]))
+    # Scheme and host are written as they are spelled (an IDN host in Unicode),
+    # so a message that writes neither cannot hold the URL in any spelling.
+    if scheme_end <= 0 or not any(
+        spelling[: _authority_end(spelling, scheme_end + 3)] in message for spelling in spellings
+    ):
+        return first
+
+    whole: list[tuple[int, int]] = []
+    rewritten: list[tuple[int, int]] = []
+    for encode in (False, True):
+        text, offsets = _rewritten(message, encode)
+        for spelling in spellings:
+            at = text.find(spelling)
+            while at >= 0:
+                start, end = offsets[at], offsets[at + len(spelling)]
+                if start >= 0 and end >= 0:
+                    if _is_whole(message, start, end):
+                        whole.append((start, end))
+                        break
+                    rewritten.append((start, end))
+                at = text.find(spelling, at + 1)
+    if whole:
+        return min(whole)
+    return first or min(rewritten, default=None)
 
 
 def claim_for(message: str, raw_url: str) -> str:
     """The sentence `raw_url` appears in, or "" if it appears without one.
 
+    `raw_url` is found as it is written, which may differ from how the
+    extractor spells it (`café` for `caf%C3%A9`, `&amp;` for `&`), and as a
+    URL of its own rather than the head of a longer one. An empty `raw_url`
+    appears in no sentence.
+
     Scanning never enters the URL's own span -- a URL is full of dots and would
     otherwise be split into a "sentence" of its own tail.
     """
-    start = message.find(raw_url)
-    if start < 0:
+    span = _locate(message, raw_url) if raw_url else None
+    if span is None:
         return ""
-    end = start + len(raw_url)
+    start, end = span
 
     left = 0
     for match in _LEFT_BOUNDARY.finditer(message, 0, start):
@@ -69,11 +231,16 @@ def claim_for(message: str, raw_url: str) -> str:
         right = match.start() + 1 if message[match.start()] != "\n" else match.start()
         break
 
-    sentence = " ".join(message[left:right].split())
+    # Half of a surrogate pair (JSON can carry one: an emoji cut in two) cannot
+    # be encoded for storage, and would cost the whole claim; it is marked.
+    sentence = _LONE_SURROGATE.sub("\ufffd", " ".join(message[left:right].split()))
     # A URL on a line by itself is not a claim about anything. Storing the bare
     # URL back as its own justification would fill the table with rows that
-    # answer the question with the question.
-    without_url = sentence.replace(raw_url, " ")
+    # answer the question with the question. Both spellings are removed: a
+    # markdown link whose label is the URL is written one way and parsed another.
+    without_url = f"{message[left:start]} {message[end:right]}"
+    for spelling in (raw_url, message[start:end]):
+        without_url = without_url.replace(spelling, " ")
     if not _HAS_WORD.search(without_url):
         return ""
     if len(sentence) > CLAIM_MAX_CHARS:
@@ -95,34 +262,44 @@ def record_claim(
     """Store one claim link. Returns False if it was refused at the cap.
 
     The same sentence citing the same URL again is one link seen twice, not two
-    links: `times_seen` counts, and `last_seen` moves.
+    links: `times_seen` counts, and `last_seen` moves -- forward only. Sessions
+    read their clocks before they write, so an earlier sighting can land later;
+    it widens `first_seen` back instead of moving `last_seen` back.
+
+    The cap check and the write are ONE statement. A write statement takes
+    SQLite's write lock before it reads, so two sessions cannot both see room
+    for the last slot; as two statements in autocommit, they could.
     """
     if not claim:
         return False
     with closing(_connect(db_path)) as conn:
-        existing = conn.execute(
-            "SELECT 1 FROM claim_link WHERE url_canonical = ? AND claim = ?",
-            (url_canonical, claim),
-        ).fetchone()
-        if existing is None:
-            (count,) = conn.execute(
-                "SELECT COUNT(*) FROM claim_link WHERE url_canonical = ?",
-                (url_canonical,),
-            ).fetchone()
-            if count >= CLAIMS_PER_URL:
-                return False
-        conn.execute(
+        cursor = conn.execute(
             """
             INSERT INTO claim_link (url_canonical, claim, project, context,
                                     origin, first_seen, last_seen, times_seen)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+            SELECT ?, ?, ?, ?, ?, ?, ?, 1
+            WHERE EXISTS (SELECT 1 FROM claim_link WHERE url_canonical = ? AND claim = ?)
+               OR (SELECT COUNT(*) FROM claim_link WHERE url_canonical = ?) < ?
             ON CONFLICT(url_canonical, claim) DO UPDATE SET
-                last_seen  = excluded.last_seen,
+                first_seen = MIN(first_seen, excluded.first_seen),
+                last_seen  = MAX(last_seen, excluded.last_seen),
                 times_seen = times_seen + 1
             """,
-            (url_canonical, claim, project, context, origin, now, now),
+            (
+                url_canonical,
+                claim,
+                project,
+                context,
+                origin,
+                now,
+                now,
+                url_canonical,
+                claim,
+                url_canonical,
+                CLAIMS_PER_URL,
+            ),
         )
-    return True
+        return cursor.rowcount > 0
 
 
 def claims_for_url(db_path: Path, url_canonical: str) -> list[sqlite3.Row]:
@@ -136,14 +313,20 @@ def claims_for_url(db_path: Path, url_canonical: str) -> list[sqlite3.Row]:
 
 
 def search_claims(db_path: Path, term: str, *, limit: int = 50) -> list[sqlite3.Row]:
-    """Claims whose text or URL contains `term`. The point of storing them."""
+    """Claims whose text or URL contains `term`. The point of storing them.
+
+    A substring, not a pattern: `%` and `_` in `term` match only themselves.
+    ASCII letters match either case, as LIKE does.
+    """
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    pattern = f"%{escaped}%"
     with closing(_connect(db_path)) as conn:
         return list(
             conn.execute(
                 "SELECT * FROM claim_link"
-                " WHERE claim LIKE ? OR url_canonical LIKE ?"
+                " WHERE claim LIKE ? ESCAPE '\\' OR url_canonical LIKE ? ESCAPE '\\'"
                 " ORDER BY last_seen DESC LIMIT ?",
-                (f"%{term}%", f"%{term}%", limit),
+                (pattern, pattern, limit),
             )
         )
 
@@ -156,13 +339,35 @@ def claim_counts(db_path: Path) -> tuple[int, int]:
     return links, urls
 
 
+# Characters that reorder how the rest of a line is DISPLAYED (embeddings,
+# overrides, isolates): the bidi controls of CVE-2021-42574.
+_BIDI_CONTROLS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
+def _shown(text: str) -> str:
+    """`text` with each control character written as an escape.
+
+    A claim is a sentence of conversation, and whitespace folding keeps ESC and
+    BEL: printed raw, a stored OSC sequence retitles the terminal or writes the
+    clipboard when the claims are merely listed. Escaped, not dropped, so the
+    reader can see that something was there.
+    """
+    return "".join(
+        (f"\\x{ord(c):02x}" if ord(c) < 0x100 else f"\\u{ord(c):04x}")
+        if unicodedata.category(c) == "Cc" or c in _BIDI_CONTROLS
+        else c
+        for c in text
+    )
+
+
 def format_claims(rows: list[sqlite3.Row], *, show_url: bool = True) -> list[str]:
+    """Rows as terminal lines. Stored text is shown with controls escaped."""
     lines: list[str] = []
     for row in rows:
         if show_url:
-            lines.append(row["url_canonical"])
+            lines.append(_shown(row["url_canonical"]))
         seen = f"{row['last_seen'][:10]}"
         if row["times_seen"] > 1:
             seen += f" (x{row['times_seen']})"
-        lines.append(f"  {seen}  [{row['project']}] {row['claim']}")
+        lines.append(_shown(f"  {seen}  [{row['project']}] {row['claim']}"))
     return lines
