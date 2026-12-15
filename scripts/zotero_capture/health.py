@@ -32,7 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -118,7 +118,10 @@ def _each(lines: Iterable[str], stats: dict | None = None):
             stats["torn_final"] = 0
         try:
             record = json.loads(text)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
+            # RecursionError: a line nested past the interpreter's limit. It
+            # is neither of the other two, so it escaped and ended the whole
+            # check -- every other record in the log went unreported.
             if stats is not None and not raw.endswith("\n"):
                 stats["torn_final"] = 1
             continue
@@ -140,11 +143,21 @@ def _wrote(record: dict) -> bool:
     a permanent integrity incident needing acknowledgement — a nag about an
     event that never happened. A recurring write counts: re-tagging an existing
     row still touched it.
+
+    Each count is read on its own. Summing them inside one `try` let an
+    unreadable `urls_new` hide a readable `urls_recurring`, a negative one
+    cancel a positive one, and an `Infinity` (valid to `json.loads`) raise
+    `OverflowError` out of the whole incident listing.
     """
+    return _count(record.get("urls_new")) + _count(record.get("urls_recurring")) > 0
+
+
+def _count(value: Any) -> int:
+    """A non-negative count, or 0 when the field proves nothing."""
     try:
-        return int(record.get("urls_new") or 0) + int(record.get("urls_recurring") or 0) > 0
-    except (TypeError, ValueError):
-        return False
+        return max(int(value or 0), 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 def _is_capture(record: dict) -> bool:
@@ -229,10 +242,15 @@ def incidents(
         kind = _integrity_kind(record, pinned_root, require_id=require_id)
         if not kind:
             continue
+        # Every field is handed on as the type the ledger stores. The record is
+        # another program's JSON: a dict `url` reached SQLite's bind and raised
+        # out of the legacy import, and a list `incident_id` was unhashable in
+        # `incident_keys` -- either one cost the listing of every other record.
+        url = record.get("url")
         out.append(
             {
-                "id": record.get("incident_id") or _legacy_id(record),
-                "url": record.get("url"),
+                "id": str(record.get("incident_id") or _legacy_id(record)),
+                "url": url if isinstance(url, str) else None,
                 "ts": ts.isoformat(),
                 "kind": kind,
                 "root": str(record.get("root")),
@@ -271,7 +289,7 @@ def evaluate(
     which would have left the monitor able to report nothing but its own
     failure. The worst case is exactly when the log is longest.
     """
-    cutoff = now - window
+    cutoff = _cutoff(now, window)
     horizon = now + MAX_FUTURE_SKEW
     stats: dict = {}
     future_n = 0
@@ -325,10 +343,14 @@ def evaluate(
     # broken telemetry stream — the writer could stop emitting records forever
     # and the monitor stayed silent.
     # The final line, if it was cut off mid-append, is not evidence of anything.
-    tail = stats.get("tail", 0) - stats.get("torn_final", 0)
-    if stats.get("lines") and not stats.get("records"):
+    # That holds for a log with no records yet too: a fresh log whose first
+    # append is being written was reported as a log that cannot be assessed.
+    torn = stats.get("torn_final", 0)
+    tail = stats.get("tail", 0) - torn
+    finished = stats.get("lines", 0) - torn
+    if finished and not stats.get("records"):
         warnings.append(
-            f"the capture log has {stats['lines']} line(s) but no readable "
+            f"the capture log has {finished} line(s) but no readable "
             f"records — it cannot be assessed, which is not the same as healthy"
         )
     elif tail >= MIN_BROKEN_TAIL:
@@ -377,6 +399,37 @@ def evaluate(
     return warnings
 
 
+def _cutoff(now: datetime, window: timedelta) -> datetime:
+    """The oldest instant inside the window.
+
+    A window reaching past the calendar (`ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS=1e9`
+    is a valid float and a valid timedelta) made `now - window` raise
+    OverflowError, and the check reported nothing at all. Such a window covers
+    every representable date; a negative one that overflows covers none.
+    """
+    try:
+        return now - window
+    except OverflowError:
+        edge = datetime.min if window > timedelta(0) else datetime.max
+        return edge.replace(tzinfo=timezone.utc)
+
+
 def _hours(window: timedelta) -> str:
-    hours = int(window.total_seconds() // 3600)
-    return "hour" if hours == 1 else f"{hours} hours"
+    """The window as the reader should see it, in the phrase "in the last ___".
+
+    Was its whole hours only, so a 30-minute window read "in the last 0 hours"
+    and a 90-minute one "in the last hour": the reader was told about a window
+    the check had not used.
+    """
+    seconds = window.total_seconds()
+    if seconds == 0 or abs(seconds) >= 3600:
+        unit, size = "hour", 3600
+    elif abs(seconds) >= 60:
+        unit, size = "minute", 60
+    else:
+        unit, size = "second", 1
+    value = round(seconds / size, 2)
+    if value == 1:
+        return unit
+    # Fixed-point, not `:g`: a 1e9-hour window is not "1e+09 hours".
+    return f"{value:.2f}".rstrip("0").rstrip(".") + f" {unit}s"
