@@ -127,6 +127,32 @@ All five reproduced on 0.66.0 before anything was changed.
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
 
+### The title fetcher, reviewed on its own
+
+Each reproduced against the module before it was changed, with a test seen to
+fail there and a positive control beside it.
+
+- **A page could hold the fetcher for half a minute.** The "whole title has
+  arrived" test was one regex searched over the whole buffer after every chunk;
+  a page of `<title>` with no closing tag made every search quadratic (64 KiB:
+  2.0 s; a 433-byte gzip response inflating to one 256 KiB chunk: 29.9 s), and the 1 s deadline is
+  only read between chunks. Cleaning a title of unclosed `<sup` had the same
+  shape (240 KB: 5 s). Both scans are now linear.
+- **`faß.de` was fetched as `fass.de`.** The address guard resolved, pinned and
+  SNI-named the Unicode form of the host, which Python encodes with IDNA 2003,
+  while the Host header carried the IDNA 2008 name. The guard now uses the name
+  the URL actually puts on the wire, and a 64-character label is refused as
+  unresolvable instead of escaping as a `UnicodeError`.
+- **Escaped titles were decoded twice.** MDN's "&lt;sup&gt;: The Superscript
+  element" was stored as ": The Superscript element", "AT&amp;amp;T" as "AT&T".
+  A scraped title is now the element's source, decoded once.
+- **A title cut short could still be stored.** A title straddling the 256 KiB
+  read cap, or one cut by the deadline behind a commented-out `<title>`, came
+  back as "Real Tit". A title is taken only when its closing tag was read.
+- **A redirect notice was stored as a title.** A 3xx that httpx did not follow
+  (no Location) was read like a page, so "Object moved" became the cited work's
+  title. Only a 2xx is read now.
+
 ## 0.66.0 — 2026-11-15
 
 ### The lock kept a soupsieve with four advisories for Pythons this project still claimed; the floor is now 3.11.5
