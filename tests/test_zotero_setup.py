@@ -522,3 +522,285 @@ def test_a_decimal_digit_from_another_script_is_accepted(monkeypatch):
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
     info = zotero_setup.key_info("k")
     assert zotero_setup.choose_library("k", info, None) == ("group", "5000")
+
+
+# =============================================================================
+# Invariants, table-driven (hypothesis is not a dev dependency of this repo).
+# =============================================================================
+
+HOSTILE_VALUES = [
+    "plain",
+    "",
+    " leading and trailing ",
+    "it's",
+    'say "hi"',
+    "$HOME",
+    "${HOME}",
+    "$(touch PWNED)",
+    "`touch PWNED`",
+    "a;touch PWNED",
+    "a&&touch PWNED",
+    "a|touch PWNED",
+    "a\ntouch PWNED",
+    "a\rb",
+    "~",
+    "~root",
+    "a=b=c",
+    "#not a comment",
+    "a #b",
+    "\\",
+    "trailing\\",
+    "*",
+    "?[a]",
+    "!!",
+    "{a,b}",
+    "\t",
+    "ünïcödé ✓ 引用",
+    "‮RTL",
+    "x" * 10_000,
+]
+
+
+@needs_bash
+@pytest.mark.parametrize("value", HOSTILE_VALUES, ids=range(len(HOSTILE_VALUES)))
+def test_every_value_reads_back_from_bash_exactly_and_runs_nothing(tmp_path, value):
+    """For any value (NUL aside: no file bash reads can hold one), what the hooks
+    load is what setup wrote, the file is 0600, and sourcing it has no side effect."""
+    secrets = tmp_path / "secrets.env"
+    zotero_setup.write_secrets(secrets, value, "user", value, value)
+    assert stat.S_IMODE(secrets.stat().st_mode) == 0o600
+    seen = _source_with_bash(secrets, cwd=tmp_path)
+    assert seen == {
+        "ZOTERO_API_KEY": value,
+        "ZOTERO_LIBRARY_TYPE": "user",
+        "ZOTERO_LIBRARY_ID": value,
+        "ZOTERO_WEBSOURCES_COLLECTION_KEY": value,
+    }
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["secrets.env"]
+
+
+@pytest.mark.parametrize("value", ["AbCdEf0123456789xyzABCDE", "12345678", "ABCD2345", "user"])
+def test_a_real_zotero_value_is_written_verbatim(tmp_path, value):
+    """The format users hand-edit is unchanged for every shape Zotero actually issues."""
+    secrets = tmp_path / "secrets.env"
+    zotero_setup.write_secrets(secrets, value, "user", value, value)
+    assert f"ZOTERO_API_KEY={value}\n" in secrets.read_text()
+
+
+PAGING_SIZES = [0, 1, 99, 100, 101, 199, 200, 201, 350]
+
+
+@pytest.mark.parametrize("n", PAGING_SIZES)
+@pytest.mark.parametrize("where", ["absent", "first", "page-end", "page-start", "last"])
+def test_find_or_create_is_idempotent_at_every_page_boundary(monkeypatch, n, where):
+    """Present anywhere -> its key, no create. Absent -> exactly one create, and a
+    second run finds that one. Every page is read and none twice."""
+    names = [f"c{i}" for i in range(n)]
+    pos = {"first": 0, "page-end": 99, "page-start": 100, "last": n - 1}.get(where)
+    if pos is not None and 0 <= pos < n:
+        names[pos] = "web-sources"
+    else:
+        pos = None
+    server = FakeZotero(collections=names)
+    _install(monkeypatch, server)
+    first = zotero_setup.find_or_create_collection("k", "user", str(USER_ID), "web-sources")
+    posts = server.calls("POST", r"/users/\d+/collections")
+    if pos is None:
+        assert len(posts) == 1
+    else:
+        assert first == _key(pos) and not posts
+    starts = [
+        int(parse_qs(r.url.query.decode())["start"][0])
+        for r in server.calls("GET", r"/users/\d+/collections")
+    ]
+    # One request per full page, plus the short (possibly empty) page that ends it.
+    assert starts == list(range(0, (n // 100) * 100 + 1, 100))
+    assert len(starts) == len(set(starts))
+    again = zotero_setup.find_or_create_collection("k", "user", str(USER_ID), "web-sources")
+    assert again == first
+    assert len(server.calls("POST", r"/users/\d+/collections")) == len(posts)
+    names_now = [c["data"]["name"] for c in server.collections[f"users/{USER_ID}"]]
+    assert names_now.count("web-sources") == 1
+
+
+@pytest.mark.parametrize("n", [0, 1, 100, 101, 250])
+def test_every_reachable_library_is_selectable_by_each_documented_spelling(monkeypatch, n):
+    server = FakeZotero(groups=n)
+    _install(monkeypatch, server)
+    info = zotero_setup.key_info("k")
+    choose = functools.partial(zotero_setup.choose_library, "k", info)
+    for spelling in (str(USER_ID), f"user:{USER_ID}", "your personal library (alice)"):
+        assert choose(spelling) == ("user", str(USER_ID))
+    for g in server.groups:
+        gid = str(g["id"])
+        for spelling in (gid, f"group:{gid}", f"group: {g['data']['name']}"):
+            assert choose(spelling) == ("group", gid)
+    for bad in ("999999", "group:999999", f"group:{USER_ID}", f"user:{5000 + n}", "nope"):
+        with pytest.raises(SystemExit, match="did not match"):
+            choose(bad)
+
+
+@pytest.mark.parametrize(
+    "typed, expected",
+    [
+        (["1"], ("user", str(USER_ID))),
+        (["2"], ("group", "5000")),
+        (["  3  "], ("group", "5001")),
+        (["0", "4", "-1", "", "x", "1.0", "²", "3"], ("group", "5001")),
+        (["٣"], ("group", "5001")),
+    ],
+)
+def test_the_prompt_returns_the_listed_choice_and_rejects_everything_else(
+    monkeypatch, capsys, typed, expected
+):
+    server = FakeZotero(groups=2)
+    _install(monkeypatch, server)
+    monkeypatch.setattr(sys, "stdin", _Stdin(True))
+    answers = iter(typed)
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    info = zotero_setup.key_info("k")
+    assert zotero_setup.choose_library("k", info, None) == expected
+    out = capsys.readouterr().out
+    assert out.count("Please enter one of the listed numbers.") == len(typed) - 1
+    assert "1. your personal library (alice)  [111]" in out
+
+
+# =============================================================================
+# The remaining paths: key check, non-interactive refusal, main().
+# =============================================================================
+
+
+def test_a_rejected_key_stops_with_a_sentence_and_a_server_error_raises(fake):
+    fake.overrides[("GET", "/keys/current")] = httpx.Response(403, text="Forbidden")
+    with pytest.raises(SystemExit, match="rejected by Zotero"):
+        zotero_setup.key_info("bad")
+    fake.overrides[("GET", "/keys/current")] = httpx.Response(500, text="oops")
+    with pytest.raises(httpx.HTTPStatusError):
+        zotero_setup.key_info("k")
+    del fake.overrides[("GET", "/keys/current")]
+    assert zotero_setup.key_info("k")["userID"] == USER_ID
+
+
+def test_the_key_is_sent_as_a_bearer_header_never_in_the_url(fake):
+    zotero_setup.key_info("s3cret")
+    zotero_setup.find_or_create_collection("s3cret", "user", str(USER_ID), "web-sources")
+    assert fake.requests
+    for r in fake.requests:
+        assert r.headers["Authorization"] == "Bearer s3cret"
+        assert "s3cret" not in str(r.url)
+
+
+def test_non_interactive_without_library_lists_the_choices(fake, monkeypatch):
+    monkeypatch.setattr(sys, "stdin", _Stdin(False))
+    info = zotero_setup.key_info("k")
+    with pytest.raises(SystemExit) as exc:
+        zotero_setup.choose_library("k", info, None)
+    assert "re-run with --library" in exc.value.code
+    assert "1 = your personal library (alice) [111]" in exc.value.code
+
+
+def test_main_end_to_end_verifies_then_writes(fake, tmp_path, monkeypatch, capsys):
+    secrets = tmp_path / "s.env"
+    rc = _run_main(
+        monkeypatch, ["--api-key", "k", "--secrets-file", str(secrets)], tty=True, inputs=["1"]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Round-trip OK." in out and f"Wrote {secrets} (mode 0600)." in out
+    assert len(fake.calls("DELETE", r"/users/\d+/items/\w+")) == 1 and fake.items == {}
+    coll = fake.collections[f"users/{USER_ID}"]
+    assert [c["data"]["name"] for c in coll] == ["web-sources"]
+    assert f"ZOTERO_WEBSOURCES_COLLECTION_KEY={coll[0]['key']}\n" in secrets.read_text()
+
+
+def test_main_no_verify_skips_the_probe(fake, tmp_path, monkeypatch):
+    secrets = tmp_path / "s.env"
+    _run_main(
+        monkeypatch,
+        [
+            "--api-key",
+            "k",
+            "--library",
+            "111",
+            "--no-verify",
+            "--collection",
+            "mine",
+            "--secrets-file",
+            str(secrets),
+        ],
+    )
+    assert not fake.calls("POST", r"/users/\d+/items")
+    assert secrets.exists()
+
+
+def test_main_does_not_write_secrets_when_the_probe_fails(fake, tmp_path, monkeypatch):
+    secrets = tmp_path / "s.env"
+    fake.overrides[("GET", r"/users/\d+/items")] = httpx.Response(200, json=[])
+    with pytest.raises(SystemExit, match="did not come back"):
+        _run_main(
+            monkeypatch, ["--api-key", "k", "--library", "111", "--secrets-file", str(secrets)]
+        )
+    assert not secrets.exists()
+
+
+def test_main_asks_for_the_key_on_a_terminal(fake, tmp_path, monkeypatch):
+    monkeypatch.delenv("ZOTERO_API_KEY", raising=False)
+    secrets = tmp_path / "s.env"
+    _run_main(
+        monkeypatch,
+        ["--library", "111", "--no-verify", "--secrets-file", str(secrets)],
+        tty=True,
+        inputs=["  typed-key  "],
+    )
+    assert "ZOTERO_API_KEY=typed-key\n" in secrets.read_text()
+    assert fake.requests[0].headers["Authorization"] == "Bearer typed-key"
+
+
+def test_main_takes_the_key_from_the_environment(fake, tmp_path, monkeypatch):
+    monkeypatch.setenv("ZOTERO_API_KEY", "envkey")
+    secrets = tmp_path / "s.env"
+    _run_main(monkeypatch, ["--library", "111", "--no-verify", "--secrets-file", str(secrets)])
+    assert "ZOTERO_API_KEY=envkey\n" in secrets.read_text()
+
+
+@pytest.mark.parametrize(
+    "tty, inputs, message",
+    [
+        (False, [], "No API key. Pass --api-key"),
+        (True, ["   "], "No API key given."),
+    ],
+)
+def test_main_without_a_key_stops_before_any_request(fake, monkeypatch, tty, inputs, message):
+    monkeypatch.delenv("ZOTERO_API_KEY", raising=False)
+    with pytest.raises(SystemExit, match=message):
+        _run_main(monkeypatch, [], tty=tty, inputs=inputs)
+    assert fake.requests == []
+
+
+def test_the_script_runs_as_a_program(tmp_path):
+    """Real execution of the entry point: --help, and the no-key refusal, which
+    stops before any request so the subprocess never touches the network."""
+    from conftest import clean_env
+
+    env = clean_env(tmp_path / "state")
+    env["ZOTERO_API_BASE"] = BASE
+    script = str(ROOT / "scripts" / "zotero_setup.py")
+    ok = subprocess.run(
+        [sys.executable, script, "--help"],
+        env=env,
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+    )
+    assert ok.returncode == 0 and "--secrets-file" in ok.stdout
+    refused = subprocess.run(
+        [sys.executable, script],
+        env=env,
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+    )
+    assert refused.returncode == 1
+    assert "No API key. Pass --api-key or set ZOTERO_API_KEY." in refused.stderr
