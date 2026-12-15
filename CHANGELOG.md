@@ -99,6 +99,28 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### `/source-delta` could re-capture its own report, or print none at all
+
+All four reproduced on the current `main` before anything was changed.
+
+- **A line ending in a title re-captured the report.** A code span cannot cross
+  a blank line, and a line starting `#`, `>` or `-` interrupts the paragraph, so
+  a title holding one left its span unclosed and every URL after it in the
+  report as prose, which the Stop hook read back as fresh citations: the hole
+  the code spans exist to close. Line endings in a title or URL are now shown as
+  the spaces a renderer would show, and a title that starts and ends with a
+  space keeps them.
+- **One item with no `url` cost the whole report.** A note, or any item tagged
+  by hand, carries the context tag and no `url`, and `emit_markdown` raised
+  `KeyError`. Such an item is now listed by its title or key, marked "no URL".
+- **A report re-run with `--run-started` quoted sightings after the run.** A
+  dropped source read "last seen" a date after the run it was dropped from, and
+  "seen N×" and the recurring span counted later sightings too. They now stop at
+  the run, as the buckets always did.
+- **"Prior runs in window" listed runs outside the window.** An item is kept if
+  any sighting is in the window, and its older sightings were counted as runs in
+  it. The header now counts only `run_started - since` onwards.
+
 ### Five inputs the fuzzer found raised instead of answering (#53)
 
 All five reproduced on 0.66.0 before anything was changed.
