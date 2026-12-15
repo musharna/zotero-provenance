@@ -99,6 +99,25 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+- **`prune` could trash, journal and count one item twice.** The offset walk
+  over a collection that grows while it is read yields the item on a page
+  boundary twice, and `trash_item` accepts an item already in the trash, so the
+  second sighting was trashed again and reported as a second removal. The
+  snapshot is now keyed by item, and judged on the url last seen for it.
+- **A journal write that failed after a trash recorded the trash as failed.**
+  The `try` covered the journal as well as the trash, so the item that WAS in
+  the trash was listed under `error:` and journalled `failed`. The `try` now
+  covers the trash alone; a journal that cannot be written stops the run.
+- **`prune --limit N` fetched a page it did not need,** and failed the whole run
+  when that page failed. The limit now stops the walk as soon as it is met.
+- **`prune --sleep` with a negative or non-finite value crashed after the first
+  trash.** It is now refused before anything is written. Refused items are now
+  paced like every other write attempt; they made the same request.
+- **The prune report printed control characters in urls raw,** so a stored url
+  ending `ESC[2K CR` erased the line saying it had been trashed. Non-printable
+  characters are now shown as escapes; printable text, non-ASCII included, is
+  unchanged.
+
 ### Five inputs the fuzzer found raised instead of answering (#53)
 
 All five reproduced on 0.66.0 before anything was changed.
