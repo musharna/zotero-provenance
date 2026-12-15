@@ -99,6 +99,29 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### The pin resolver raised on four registries it promised to answer
+
+`registry.resolve_pinned` documents (None, None) as its answer to anything it
+cannot use. All four reproduced on 0.66.0 before anything was changed.
+
+- **One impossible `installPath` stopped the health check.** A NUL byte or a lone
+  surrogate (`\u0000`, `\ud800`, both valid JSON) made `Path.resolve` raise
+  ValueError, and a symlink loop raised RuntimeError on Python 3.11 and 3.12;
+  only OSError was caught. The health checker resolves the pin before reading
+  any flag, so every session start reported "the health check itself failed",
+  and `--list-incidents` and `--ack` could not run at all. Such an entry is now
+  skipped, as the shell trampoline's `cd` skips it, and a valid sibling still
+  resolves.
+- **A registry nested past the recursion limit raised RecursionError**, which is
+  not a ValueError. It now reads as unreadable.
+- **A caller root with a NUL byte raised** instead of falling back to "not in a
+  plugin cache", the fallback already documented for a root that cannot be
+  resolved.
+- **A pin to the `<marketplace>/<plugin>` directory itself was accepted.** The
+  containment check used `relative_to`, which accepts a path relative to
+  itself; the shell trampoline requires a root strictly below it and refused.
+  Python now refuses too, and a test runs the real trampoline next to it.
+
 ### Five inputs the fuzzer found raised instead of answering (#53)
 
 All five reproduced on 0.66.0 before anything was changed.
