@@ -127,6 +127,27 @@ All five reproduced on 0.66.0 before anything was changed.
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
 
+### `snapshot_pages.py`: three arguments it could not honour, and a probe the pacer never saw
+
+All four reproduced on 0.66.0 before anything was changed, by driving `main()`
+end to end with only the Zotero client faked.
+
+- **`--max-bytes 0` stamped sha256("") onto every item as its provenance.** It
+  read nothing, called that a truncated hash, and wrote it to Zotero and the
+  index, where a row with a hash is never hashed again. A negative cap hashed all
+  but the last N bytes of the first chunk and recorded a negative span. The CLI
+  now refuses any cap below 1, on `--verify` too.
+- **`--sleep -1`, `nan` or `inf` crashed the run at its first corroborated 404.**
+  The pacer read them as "no delay"; the 404 probe's `time.sleep` raised, and the
+  loop died with every later row unread and the report unprinted. Refused at parse
+  time now; `--sleep 0` is unchanged.
+- **The request after a 404 probe went out with no gap.** The probe slept before
+  it was sent, but the engine's pacer never saw it, so the next row on that host
+  went out as soon as the probe returned. Every request the CLI sends now goes
+  through one per-host pacer.
+- **`--only-host ""` (an unset `$HOST`) was a ValueError traceback**, raised after
+  both clients were built. It is now a usage error (exit 2) and sends nothing.
+
 ## 0.66.0 — 2026-11-15
 
 ### The lock kept a soupsieve with four advisories for Pythons this project still claimed; the floor is now 3.11.5
