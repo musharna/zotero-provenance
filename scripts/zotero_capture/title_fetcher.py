@@ -481,7 +481,11 @@ def _fetch_title_raw(url: str, *, client: httpx.Client | None = None) -> str:
         # fall through and scrape the page as before.
         with client.stream("GET", url) as resp:
             answered_by = str(resp.url)
-            if resp.status_code >= 400:
+            # Only a success is the page. A redirect reaches here only when it
+            # was not followed (no Location, or a 300 offering a choice), and its
+            # body is the server's notice, whose <title> -- "Object moved",
+            # "300 Multiple Choices" -- names no cited work.
+            if not resp.is_success:
                 return url
             ctype = resp.headers.get("content-type", "")
             if "html" not in ctype.lower():

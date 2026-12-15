@@ -293,3 +293,19 @@ def test_an_escaped_title_keeps_the_text_the_page_shows(source: bytes, expected:
 def test_a_title_is_still_cleaned_once(source: bytes, expected: str):
     page = b'<html><head><meta charset="utf-8"><title>' + source + b"</title></head>" + _PROSE
     assert _fetch(_html(page)) == expected
+
+
+# --- 5. only a success is a page --------------------------------------------
+
+
+@pytest.mark.parametrize("status", [300, 302, 303])
+def test_a_redirect_that_was_not_followed_is_not_the_page(status: int):
+    """`>= 400` let every 3xx through. A 3xx with no Location is returned to us
+    unfollowed, and its body is the server's notice ("300 Multiple Choices",
+    "Object moved"), whose <title> was stored as the cited work's title.
+    """
+    notice = b"<html><head><title>Object moved</title></head>" + _PROSE
+    assert _fetch(_html(notice, status=status)) == URL
+
+    # Positive control: the same document served as a 200 is a page.
+    assert _fetch(_html(notice, status=200)) == "Object moved"
