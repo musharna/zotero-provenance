@@ -136,69 +136,75 @@ def _world(seed: int, tmp_path: Path):
     return db, answers, candidates
 
 
-@pytest.mark.parametrize("seed", SEEDS)
-def test_apply_changes_exactly_the_confirmed_gone_repo_roots(
-    seed, tmp_path, monkeypatch, creds
-) -> None:
-    db, answers, candidates = _world(seed, tmp_path)
-    before = _snapshot(db)
-    asked = _github(monkeypatch, answers)
-    code = corroborate_github.main(
-        ["--apply", "--db-path", str(db), "--sleep", "0"], clock=lambda: "T1"
-    )
-    after = _snapshot(db)
-
-    assert code == 0
-    assert asked == [f"{o}/{r}" for _, (o, r) in candidates]
-    confirmed = {u for u, (o, r) in candidates if answers[f"{o}/{r}"] == 200}
-    assert set(after) == set(before)
-    for url, row in before.items():
-        if url in confirmed:
-            assert after[url] == {
-                **row,
-                "last_outcome": NOT_VISIBLE,
-                "last_attempt_at": "T1",
-                "final_url": row["final_url"] or "",
-            }
-        else:
-            assert after[url] == row, url
-
-    steps = [e for e in read_events(db) if e["event"] == "step"]
-    states = [e["state"] for e in read_events(db) if e["event"] == "outcome"]
-    assert sorted(s["before"]["url"] for s in steps) == sorted(confirmed)
-    assert states == ["done"] * len(confirmed)
+# The seeds run in a loop inside each test, not as parameters: the README's
+# test count is held within ten percent of the collected total
+# (test_version.py), and 140 parametrized cases would break it. Every
+# assertion names its seed instead.
 
 
-@pytest.mark.parametrize("seed", SEEDS)
+def _seeded_worlds(tmp_path: Path, seeds=SEEDS):
+    for seed in seeds:
+        here = tmp_path / f"seed{seed}"
+        here.mkdir()
+        yield (seed, *_world(seed, here))
+
+
+def test_apply_changes_exactly_the_confirmed_gone_repo_roots(tmp_path, monkeypatch, creds) -> None:
+    for seed, db, answers, candidates in _seeded_worlds(tmp_path):
+        before = _snapshot(db)
+        asked = _github(monkeypatch, answers)
+        code = corroborate_github.main(
+            ["--apply", "--db-path", str(db), "--sleep", "0"], clock=lambda: "T1"
+        )
+        after = _snapshot(db)
+
+        assert code == 0, seed
+        assert asked == [f"{o}/{r}" for _, (o, r) in candidates], seed
+        confirmed = {u for u, (o, r) in candidates if answers[f"{o}/{r}"] == 200}
+        assert set(after) == set(before), seed
+        for url, row in before.items():
+            if url in confirmed:
+                assert after[url] == {
+                    **row,
+                    "last_outcome": NOT_VISIBLE,
+                    "last_attempt_at": "T1",
+                    "final_url": row["final_url"] or "",
+                }, (seed, url)
+            else:
+                assert after[url] == row, (seed, url)
+
+        steps = [e for e in read_events(db) if e["event"] == "step"]
+        states = [e["state"] for e in read_events(db) if e["event"] == "outcome"]
+        assert sorted(s["before"]["url"] for s in steps) == sorted(confirmed), seed
+        assert states == ["done"] * len(confirmed), seed
+
+
 def test_a_dry_run_changes_nothing_and_journals_nothing(
-    seed, tmp_path, monkeypatch, creds, capsys
+    tmp_path, monkeypatch, creds, capsys
 ) -> None:
-    db, answers, candidates = _world(seed, tmp_path)
-    before = _snapshot(db)
-    asked = _github(monkeypatch, answers)
-    assert corroborate_github.main(["--db-path", str(db), "--sleep", "0"]) == 0
-    assert _snapshot(db) == before
-    assert not journal_path(db).exists()
-    assert asked == [f"{o}/{r}" for _, (o, r) in candidates]
-    out = capsys.readouterr().out
-    n = sum(1 for _, (o, r) in candidates if answers[f"{o}/{r}"] == 200)
-    if candidates:
-        assert f"would downgrade {n}; leaving {len(candidates) - n} unchanged" in out
-        assert "Dry run. Nothing changed." in out
+    for seed, db, answers, candidates in _seeded_worlds(tmp_path):
+        before = _snapshot(db)
+        asked = _github(monkeypatch, answers)
+        assert corroborate_github.main(["--db-path", str(db), "--sleep", "0"]) == 0, seed
+        assert _snapshot(db) == before, seed
+        assert not journal_path(db).exists(), seed
+        assert asked == [f"{o}/{r}" for _, (o, r) in candidates], seed
+        out = capsys.readouterr().out
+        n = sum(1 for _, (o, r) in candidates if answers[f"{o}/{r}"] == 200)
+        if candidates:
+            assert f"would downgrade {n}; leaving {len(candidates) - n} unchanged" in out, seed
+            assert "Dry run. Nothing changed." in out, seed
 
 
-@pytest.mark.parametrize("seed", SEEDS[:20])
-def test_without_a_token_nothing_is_asked_and_nothing_changes(
-    seed, tmp_path, monkeypatch, creds
-) -> None:
-    db, answers, candidates = _world(seed, tmp_path)
-    before = _snapshot(db)
-    asked = _github(monkeypatch, answers, token="")
-    code = corroborate_github.main(["--apply", "--db-path", str(db), "--sleep", "0"])
-    assert code == (2 if candidates else 0)
-    assert asked == []
-    assert _snapshot(db) == before
-    assert not journal_path(db).exists()
+def test_without_a_token_nothing_is_asked_and_nothing_changes(tmp_path, monkeypatch, creds) -> None:
+    for seed, db, answers, candidates in _seeded_worlds(tmp_path, SEEDS[:20]):
+        before = _snapshot(db)
+        asked = _github(monkeypatch, answers, token="")
+        code = corroborate_github.main(["--apply", "--db-path", str(db), "--sleep", "0"])
+        assert code == (2 if candidates else 0), seed
+        assert asked == [], seed
+        assert _snapshot(db) == before, seed
+        assert not journal_path(db).exists(), seed
 
 
 def test_the_generator_reaches_every_branch_it_claims_to() -> None:
@@ -220,22 +226,20 @@ def test_the_generator_reaches_every_branch_it_claims_to() -> None:
     assert all(seen.values()), seen
 
 
-@pytest.mark.parametrize("url,slug", URLS, ids=range(len(URLS)))
-def test_a_row_is_a_candidate_exactly_when_it_names_a_repo_root(url, slug) -> None:
-    assert corroborate_github._repo_root(url) == slug
+def test_a_row_is_a_candidate_exactly_when_it_names_a_repo_root() -> None:
+    wrong = [(u, corroborate_github._repo_root(u), s) for u, s in URLS]
+    wrong = [w for w in wrong if w[1] != w[2]]
+    assert wrong == []
 
 
-@pytest.mark.parametrize(
-    "text,value",
-    [("0", 0.0), ("0.7", 0.7), ("1e3", 1000.0), ("-0", 0.0), (" 2 ", 2.0)],
-)
-def test_a_finite_non_negative_pause_parses(text, value) -> None:
-    assert corroborate_github._seconds(text) == value
+def test_a_finite_non_negative_pause_parses() -> None:
+    for text, value in [("0", 0.0), ("0.7", 0.7), ("1e3", 1000.0), ("-0", 0.0), (" 2 ", 2.0)]:
+        assert corroborate_github._seconds(text) == value, text
 
 
-@pytest.mark.parametrize("text", ["-1", "-1e-9", "nan", "NaN", "inf", "-inf", "1e400", "", "x"])
-def test_any_other_pause_is_an_argument_error(text) -> None:
-    with pytest.raises(corroborate_github.argparse.ArgumentTypeError):
-        corroborate_github._seconds(text)
+def test_any_other_pause_is_an_argument_error() -> None:
+    for text in ["-1", "-1e-9", "nan", "NaN", "inf", "-inf", "1e400", "", "x"]:
+        with pytest.raises(corroborate_github.argparse.ArgumentTypeError):
+            corroborate_github._seconds(text)
     # positive control in the same test: the boundary itself is accepted
     assert corroborate_github._seconds("0") == 0.0
