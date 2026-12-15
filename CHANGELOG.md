@@ -99,6 +99,29 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### `snapshot`: one bad row no longer ends the pass or records the wrong thing
+
+Found by a correctness review of `snapshot.py`. All four reproduced on the
+unfixed code (`tests/test_snapshot_correctness.py`, 16 cases, each seen failing).
+
+- **A Zotero error on one stamp ended the whole snapshot pass.** A 412 from an
+  item edited mid-run, a 5xx, or a timeout raised out of the loop, so every row
+  after it went unread and the report was never printed. It is now scoped to the
+  row, as `backfill` and `prune` already do: counted and listed as `stamp
+  failed`, with no hash indexed, so the next pass retries it. An exception that
+  is not a Zotero or HTTP error is still counted as OUR bug, not as Zotero's.
+- **A stored `https://[::1` was logged as our bug on every pass.** The host
+  pacer split it with bare `urlsplit`, which raises before httpx can call it an
+  invalid URL. It is now recorded `malformed` once, in both `snapshot` and
+  `--verify`, and the pass does not ask about it again.
+- **A corrupt stored sketch was read as numbers.** `int(part, 16)` accepts
+  `0x`, a sign, whitespace, `_` and non-ASCII digits, so a sketch nobody wrote
+  produced a similarity. Any part that is not 16 lowercase hex digits now makes
+  the sketch unreadable, which leaves the row `unstable` and concludes nothing.
+- **`--max-bytes` below zero hashed most of the first chunk and recorded it as
+  covering `-1` bytes.** `hash_page` now refuses a negative cap before sending
+  anything; each row is counted as our error and nothing is written.
+
 ### Five inputs the fuzzer found raised instead of answering (#53)
 
 All five reproduced on 0.66.0 before anything was changed.
