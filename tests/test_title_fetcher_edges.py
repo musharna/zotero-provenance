@@ -17,7 +17,9 @@ import time
 import httpx
 import pytest
 
+import zotero_capture.title_fetcher as tf
 from zotero_capture.title_fetcher import (
+    MAX_BYTES,
     GuardedTransport,
     UnsafeHostError,
     _clean_title,
@@ -201,3 +203,93 @@ def test_a_name_the_codec_cannot_encode_is_refused_as_unresolvable():
         with pytest.raises(UnsafeHostError, match="does not resolve"):
             client.get(f"https://{host}/x")
     assert hops == []
+
+
+# --- 3. the title judged whole must be the title that is returned ----------
+
+
+def test_a_title_straddling_the_read_cap_is_not_returned_cut_short():
+    """The closing tag arrived, so the read loop judged the title whole, but
+    the body was then cut to MAX_BYTES before parsing, which dropped the closing
+    tag, and BeautifulSoup returned the unclosed fragment. "Real Tit" is the
+    exact harm the closing-tag rule exists to prevent: it clears
+    title:unresolved and nothing revisits the item.
+    """
+    pre, post = b"<html><head><script>", b"</script>"
+    pad = MAX_BYTES - len(pre) - len(post) - len(b"<title>Real Tit")
+    straddling = pre + b"x" * pad + post + b"<title>Real Title</title></head>" + _PROSE
+    assert straddling[MAX_BYTES - 15 : MAX_BYTES] == b"<title>Real Tit"
+
+    assert _fetch(_html(straddling)) == URL
+
+    # Positive control: the same page with the title wholly inside the cap.
+    inside = pre + b"x" * (pad - 100) + post + b"<title>Real Title</title></head>" + _PROSE
+    assert _fetch(_html(inside)) == "Real Title"
+
+
+def test_a_commented_out_title_does_not_vouch_for_a_cut_off_one(monkeypatch):
+    """The read loop's "whole title arrived" test matched a `<title>` inside a
+    comment, while BeautifulSoup (correctly) skips comments and took the real
+    one, which the deadline had cut. Two different elements were being judged
+    and returned. The returned title must itself be closed.
+    """
+    calls = {"n": 0}
+
+    class _Clock:
+        def monotonic(self):
+            calls["n"] += 1
+            return 0.0 if calls["n"] == 1 else 999.0  # blown after the first chunk
+
+    monkeypatch.setattr(tf, "time", _Clock())
+    first = b"<html><head><!-- <title>old</title> --><title>Real Tit"
+    assert _fetch(_html(first, b"le</title></head>" + _PROSE)) == URL
+
+    # Positive control: the whole title in the first chunk is still taken.
+    calls["n"] = 0
+    whole = b"<html><head><!-- <title>old</title> --><title>Real Title</title>"
+    assert _fetch(_html(whole, b"</head>" + _PROSE)) == "Real Title"
+
+
+# --- 4. a scraped title is decoded once, not twice -------------------------
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        # MDN's own page titles for HTML elements. The tag is written escaped,
+        # so it is text, and it IS the subject of the page.
+        (
+            b"&lt;sup&gt;: The Superscript element - HTML | MDN",
+            "<sup>: The Superscript element - HTML | MDN",
+        ),
+        (b"&lt;i&gt;: The Idiomatic Text element", "<i>: The Idiomatic Text element"),
+        # A page that shows a literal entity reference in its title.
+        (b"AT&amp;amp;T", "AT&amp;T"),
+        (b"Escaping &amp;nbsp; in HTML", "Escaping &nbsp; in HTML"),
+    ],
+)
+def test_an_escaped_title_keeps_the_text_the_page_shows(source: bytes, expected: str):
+    """BeautifulSoup already decodes the title's entities. `fetch_title` then
+    ran `_clean_title` on that text, which strips "markup" and unescapes AGAIN:
+    `&lt;sup&gt;` became "<sup>" and was then deleted, and `&amp;amp;` became
+    "&". The title is now taken from the element's source, so the one cleaning
+    pass sees literal tags as tags and escaped ones as text.
+    """
+    page = b"<html><head><title>" + source + b"</title></head>" + _PROSE
+    assert _fetch(_html(page)) == expected
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        # Positive controls: what the cleaning pass is FOR still happens.
+        (b"foo <span>bar</span>", "foo bar"),
+        (b"Genes &amp; Development", "Genes & Development"),
+        (b"Cost &lt; 5% of baseline", "Cost < 5% of baseline"),
+        (b"  Spread\n  over\tlines  ", "Spread over lines"),
+        (b"Caf\xc3\xa9 &#8211; Menu", "Café – Menu"),
+    ],
+)
+def test_a_title_is_still_cleaned_once(source: bytes, expected: str):
+    page = b'<html><head><meta charset="utf-8"><title>' + source + b"</title></head>" + _PROSE
+    assert _fetch(_html(page)) == expected

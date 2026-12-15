@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from defusedxml import ElementTree  # arXiv Atom is remote input
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, UnicodeDammit
 
 from . import USER_AGENT
 from .url_processing import (
@@ -216,14 +216,14 @@ _TITLE_CLOSE_RE = re.compile(r"</title>", re.IGNORECASE)
 _TITLE_CLOSE_BYTES_RE = re.compile(rb"</title>", re.IGNORECASE)
 
 
-def _whole_title_span(text: str | bytes | bytearray) -> tuple[int, int] | None:
-    """(start, end) of the inner source of the first whole <title> element, or
-    None if no opening tag is followed by a closing one."""
+def _whole_title_span(text: str | bytes | bytearray, pos: int = 0) -> tuple[int, int] | None:
+    """(start, end) of the inner source of the first whole <title> element at
+    or after `pos`, or None if no opening tag is followed by a closing one."""
     if isinstance(text, str):
         opener, rest, closer = _TITLE_OPEN_RE, _TAG_REST_RE, _TITLE_CLOSE_RE
     else:
         opener, rest, closer = _TITLE_OPEN_BYTES_RE, _TAG_REST_BYTES_RE, _TITLE_CLOSE_BYTES_RE
-    start = opener.search(text)
+    start = opener.search(text, pos)
     if start is None:
         return None
     tag = rest.match(text, start.end())
@@ -233,6 +233,54 @@ def _whole_title_span(text: str | bytes | bytearray) -> tuple[int, int] | None:
     if end is None:
         return None
     return tag.end(), end.start()
+
+
+def _source_offset(text: str, line: int, column: int) -> int:
+    """html.parser's (line, column) position as an index into `text`.
+
+    Lines are counted on "\n" alone, exactly as `HTMLParser.updatepos` counts them.
+    """
+    offset = 0
+    for _ in range(line - 1):
+        offset = text.index("\n", offset) + 1
+    return offset + column
+
+
+def _title_source(body: bytes, url: str) -> str | None:
+    """The source inside the document's <title> element, entity references and
+    literal tags as written; None when it has no title or the title never closes.
+
+    Not BeautifulSoup's text of the element. That text is already decoded, and
+    `fetch_title` cleans every title once (strips inline markup, unescapes), so a
+    scraped title was decoded twice: MDN's "&lt;sup&gt;: The Superscript element"
+    lost its subject and "AT&amp;amp;T" became "AT&T". From the source, the one
+    cleaning pass sees a literal tag as a tag and an escaped one as text, exactly
+    as it does for a resolver's typeset title.
+
+    bs4 still chooses WHICH element, because it skips comments and scripts and a
+    scan of raw text cannot. That element must close in the source, or it is a
+    fragment: the read loop's whole-title test can be satisfied by a commented
+    out <title> while the real one is cut off by the deadline or the byte cap,
+    and bs4 hands back an unclosed <title> as though it were whole.
+    """
+    # Decoded here, as bs4 would decode the bytes itself, so that the positions
+    # it reports index into a string this function holds.
+    markup = UnicodeDammit(body, is_html=True).unicode_markup
+    if markup is None:
+        markup = body.decode("utf-8", errors="replace")
+    try:
+        tag = BeautifulSoup(markup, "html.parser").find("title")
+    except Exception as e:  # html.parser raises on some malformed markup
+        logger.debug("bs4 parse failed for %s: %s", url, e)
+        span = _whole_title_span(markup)
+    else:
+        if tag is None or tag.sourceline is None or tag.sourcepos is None:
+            return None
+        start = _source_offset(markup, tag.sourceline, tag.sourcepos)
+        span = _whole_title_span(markup, start)
+    if span is None:
+        return None
+    return markup[span[0] : span[1]]
 
 
 # Some hosts serve identifiers, not web pages: a DOI, an arXiv id, a PMID, a repo
@@ -508,20 +556,7 @@ def _fetch_title_raw(url: str, *, client: httpx.Client | None = None) -> str:
                     visible_text_chars(body),
                 )
                 return url
-        try:
-            soup = BeautifulSoup(body, "html.parser")
-            tag = soup.find("title")
-            if tag:
-                text = tag.get_text(separator=" ", strip=True)
-                if text:
-                    return text
-        except Exception as e:
-            logger.debug("bs4 parse failed for %s: %s", url, e)
-            text = body.decode("utf-8", errors="replace")
-            span = _whole_title_span(text)
-            if span is not None:
-                return text[span[0] : span[1]].strip()
-        return url
+        return _title_source(body, url) or url
     except (httpx.HTTPError, OSError) as e:
         logger.debug("title fetch failed for %s: %s", url, e)
         return url
