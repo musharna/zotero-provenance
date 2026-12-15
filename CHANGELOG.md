@@ -99,6 +99,41 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### `/zotero-setup` could leave a probe in your library, duplicate your collection and write where the hooks never look
+
+All seven reproduced on 0.66.0 against an in-process fake of the Zotero API
+before anything was changed; none needs a real library to see.
+
+- **The round-trip probe outlived a failed read-back.** The tag query that
+  confirms the probe ran outside the `try` whose `finally` deletes it, so a 5xx
+  on that one GET left a "setup probe" item in the library. It is inside now.
+- **The 101st collection was invisible.** Collections were read one page deep
+  (`limit=100`), so in a library with more, an existing `web-sources` past the
+  first page was missed and setup created a second one on every run. Groups had
+  the same limit, so `--library` could not name a group past the hundredth.
+  Both listings are now read to the end, and a server that ignores `start` stops
+  setup with a sentence instead of looping.
+- **A create answered 2xx with no collection in it** raised `StopIteration`,
+  `KeyError` or `AttributeError` out of setup. It is now the same "Could not
+  create collection" stop as any other refusal.
+- **Values were written unquoted into a file bash `source`s.** The collection
+  key and library id come from the server, and `ZOTERO_API_BASE` may name any
+  compatible one; a key of `X;touch PWNED` ran `touch PWNED` on every hook fire.
+  Values are now shell-quoted. A plain key, id or collection key quotes to
+  itself, so the file is byte-identical for every real Zotero value.
+- **The key was on disk world-readable until a later `chmod`.** The file was
+  created at the umask's mode with the key in it, then narrowed; anything that
+  stopped the `chmod` left it at 0644. It is now written to a 0600 temp file and
+  renamed into place, which also stops a failed re-run from truncating a working
+  configuration. A symlinked secrets file is written through and stays a link.
+- **`ZOTERO_SECRETS_FILE` was ignored by setup.** The hooks (and
+  `/zotero-setup`'s own "already configured?" check) read that path; setup wrote
+  `~/.config/zotero-provenance/secrets.env` regardless, so the credentials it had
+  just verified were never loaded. It is now the default for `--secrets-file`,
+  empty meaning unset as it does in bash.
+- **A superscript at the library prompt crashed setup.** `"²".isdigit()` is
+  true and `int("²")` raises; the prompt now re-asks.
+
 ### Five inputs the fuzzer found raised instead of answering (#53)
 
 All five reproduced on 0.66.0 before anything was changed.
