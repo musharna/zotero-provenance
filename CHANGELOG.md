@@ -127,6 +127,29 @@ All five reproduced on 0.66.0 before anything was changed.
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
 
+### `drain_queue` could dequeue a source it never wrote
+
+All three reproduced on 0.66.0 against a fake Zotero client before anything was
+changed (`tests/test_drain_queue_script.py`).
+
+- **A refused replay was counted as recovered.** When capture refuses a whole
+  run (a stale plugin root, an index of another library) it returns no errors
+  and no deferrals, and the drain read that as a clean write: the entry was
+  dequeued and reported `recovered` with nothing in Zotero. A refusal now
+  leaves the entry queued, reported `still failing` with the refusal as its
+  reason, and no attempt is counted against it.
+- **The drain skipped the index-identity check the hook makes.** It replayed
+  without the library and collection, so a drain under a reconfigured
+  collection wrote queued URLs into it unchecked: the split the identity
+  binding exists to stop. It now passes the same identity `cli.py` does.
+- **Some queued URLs were replayed as a different URL.** The queue holds
+  canonical URLs, and dropping a fragment can leave a character that bare-text
+  extraction trims: `https://host/a:#x` is queued as `https://host/a:`, and
+  the bare replay read it back as `https://host/a`, wrote that, and dequeued
+  the cited one. The replay message is now one that extracts to exactly the
+  queued URL (bare, then `<url>`, then `"url"`); a URL no such message gives
+  back stays queued for a person rather than being written as something else.
+
 ## 0.66.0 — 2026-11-15
 
 ### The lock kept a soupsieve with four advisories for Pythons this project still claimed; the floor is now 3.11.5
