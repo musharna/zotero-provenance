@@ -86,8 +86,7 @@ _URLS = (
 )
 
 
-@pytest.mark.parametrize("url", _URLS)
-def test_doi_of_is_total_and_returns_only_a_single_line_doi(url: str) -> None:
+def test_doi_of_is_total_and_returns_only_a_single_line_doi() -> None:
     """Never raises, and anything it returns is a DOI ghostcite can read back
     as one line: `10.<4-9 digits>/` and a suffix with no whitespace in it.
 
@@ -95,27 +94,31 @@ def test_doi_of_is_total_and_returns_only_a_single_line_doi(url: str) -> None:
     spelled (ghostcite reports it as unresolvable; the report escapes it), but
     decoding never introduces one: every non-printable character of the DOI
     is one the URL itself contained."""
-    doi = doi_of(url)
-    if doi is None:
-        return
-    prefix, _, suffix = doi.partition("/")
-    assert prefix.startswith("10.") and prefix[3:].isdigit() and 4 <= len(prefix) - 3 <= 9
-    assert suffix
-    assert not any(ch.isspace() for ch in doi)
-    assert doi.splitlines() == [doi]
-    assert all(ch in url for ch in doi if not ch.isprintable())
+    answered = 0
+    for url in _URLS:
+        doi = doi_of(url)
+        if doi is None:
+            continue
+        answered += 1
+        prefix, _, suffix = doi.partition("/")
+        assert prefix.startswith("10.") and prefix[3:].isdigit(), url
+        assert 4 <= len(prefix) - 3 <= 9 and suffix, url
+        assert not any(ch.isspace() for ch in doi), url
+        assert doi.splitlines() == [doi], url
+        assert all(ch in url for ch in doi if not ch.isprintable()), url
+    # The table is not vacuous: over a hundred of its URLs carry a DOI.
+    assert answered > 100
 
 
-@pytest.mark.parametrize("url", _URLS)
-def test_doi_of_answers_only_for_doi_and_preprint_hosts(url: str) -> None:
+def test_doi_of_answers_only_for_doi_and_preprint_hosts() -> None:
     """ "Only doi.org URLs and the preprint hosts that embed a DOI in the path.\""""
-    if doi_of(url) is None:
-        return
-    rest = url.split("://", 1)[1].lower()
-    host = rest.split("/", 1)[0]
-    assert host in {"doi.org", "dx.doi.org", "www.doi.org"} or any(
-        host == h or host.endswith("." + h) for h in ("biorxiv.org", "medrxiv.org")
-    ), url
+    for url in _URLS:
+        if doi_of(url) is None:
+            continue
+        host = url.split("://", 1)[1].lower().split("/", 1)[0]
+        assert host in {"doi.org", "dx.doi.org", "www.doi.org"} or any(
+            host == h or host.endswith("." + h) for h in ("biorxiv.org", "medrxiv.org")
+        ), url
 
 
 _DOIS = [
@@ -131,31 +134,26 @@ _DOIS = [
 ]
 
 
-@pytest.mark.parametrize(
-    ("doi", "host", "safe"),
-    list(itertools.product(_DOIS, ["doi.org", "dx.doi.org", "www.doi.org"], ["/", "/()"])),
-)
-def test_a_doi_round_trips_through_its_url_form(doi: str, host: str, safe: str) -> None:
+def test_a_doi_round_trips_through_its_url_form() -> None:
     """Encode a DOI as a doi.org URL the way a browser or publisher would and
     `doi_of` gives back the DOI, not its URL spelling."""
-    assert doi_of(f"https://{host}/{quote(doi, safe=safe)}") == doi
+    hosts = ["doi.org", "dx.doi.org", "www.doi.org"]
+    for doi, host, safe in itertools.product(_DOIS, hosts, ["/", "/()"]):
+        url = f"https://{host}/{quote(doi, safe=safe)}"
+        assert doi_of(url) == doi, url
 
 
-@pytest.mark.parametrize(
-    ("serial", "version"),
-    list(
-        itertools.product(
-            ["2020.01.01.900001", "2026.02.05.703842", "269415"],
-            ["", "v1", "v12", "v2.full", "v1.full.pdf", "v3.supplementary-material", "/full"],
-        )
-    ),
-)
-@pytest.mark.parametrize("host", ["www.biorxiv.org", "biorxiv.org", "www.medrxiv.org"])
-def test_a_preprint_doi_never_carries_its_version(serial: str, version: str, host: str) -> None:
-    url = f"https://{host}/content/10.1101/{serial}{version}"
-    assert doi_of(url) == f"10.1101/{serial}"
-    # And the query string never supplies one.
-    assert doi_of(f"https://{host}/search?q=10.1101/{serial}{version}") is None
+def test_a_preprint_doi_never_carries_its_version() -> None:
+    for serial, version, host in itertools.product(
+        ["2020.01.01.900001", "2026.02.05.703842", "269415"],
+        ["", "v1", "v12", "v2.full", "v1.full.pdf", "v3.supplementary-material", "/full"],
+        ["www.biorxiv.org", "biorxiv.org", "www.medrxiv.org"],
+    ):
+        url = f"https://{host}/content/10.1101/{serial}{version}"
+        assert doi_of(url) == f"10.1101/{serial}", url
+        # And the query string never supplies one.
+        query = f"https://{host}/search?q=10.1101/{serial}{version}"
+        assert doi_of(query) is None, query
 
 
 # --- run_ghostcite -------------------------------------------------------------
@@ -180,51 +178,54 @@ def _payloads() -> list[str]:
         None,
     ]
     texts = [json.dumps(s) for s in shapes]
-    return texts + ["", "   ", "not json", "{", "[" * 50_000, '{"a": NaN}', "﻿{}"]
+    return texts + ["", "   ", "not json", "{", "[" * 50_000, '{"a": NaN}', "\ufeff{}"]
 
 
-@pytest.mark.parametrize(
-    ("stdout", "returncode"),
-    list(itertools.product(_payloads(), [0, 1, 2, -9, 127])),
-)
-def test_run_ghostcite_never_raises_and_never_passes_a_failed_run(
-    stdout: str, returncode: int
-) -> None:
+def test_run_ghostcite_never_raises_and_never_passes_a_failed_run() -> None:
     """Whatever ghostcite printed and however it exited: no exception, and a
     result with no `unavailable` only when ghostcite gave one of its two
     answers (exit 0 or 1) in a shape this can read."""
+    answered = 0
+    for stdout, returncode in itertools.product(_payloads(), [0, 1, 2, -9, 127]):
+        case = (stdout[:40], returncode)
 
-    def run(cmd, **kwargs):
-        return subprocess.CompletedProcess(cmd, returncode, stdout=stdout, stderr="err\n")
+        def run(cmd, _out=stdout, _rc=returncode, **kwargs):
+            return subprocess.CompletedProcess(cmd, _rc, stdout=_out, stderr="err\n")
 
-    result = run_ghostcite(["10.1/a", "10.1/b"], runner=run)
-    assert result.submitted == 2
-    assert result.checked >= 0
-    assert isinstance(result.findings, list)
-    if not result.unavailable:
-        assert returncode in (0, 1)
-        assert isinstance(json.loads(stdout), dict)
-    body = "\n".join(format_gate_report(result, by_url={}))
-    assert ("not a clean result" in body) == bool(result.unavailable)
+        result = run_ghostcite(["10.1/a", "10.1/b"], runner=run)
+        assert result.submitted == 2 and result.checked >= 0, case
+        assert isinstance(result.findings, list), case
+        if not result.unavailable:
+            answered += 1
+            assert returncode in (0, 1), case
+            assert isinstance(json.loads(stdout), dict), case
+        body = "\n".join(format_gate_report(result, by_url={}))
+        assert ("not a clean result" in body) == bool(result.unavailable), case
+    assert answered > 0
 
 
-@pytest.mark.parametrize("dois", [_strings(seed, 6) for seed in range(40)])
-def test_what_is_sent_is_one_line_per_sendable_doi(dois: list[str]) -> None:
+def test_what_is_sent_is_one_line_per_sendable_doi() -> None:
     """ghostcite's input has exactly one line per DOI sent, each one a DOI as
     given, so its per-line count can never cover a DOI that was not sent."""
-    seen: list[str] = []
+    refused = 0
+    for seed in range(40):
+        dois = _strings(seed, 6)
+        seen: list[str] = []
 
-    def run(cmd, **kwargs):
-        seen.append(kwargs["input"])
-        return subprocess.CompletedProcess(cmd, 0, stdout='{"findings": []}', stderr="")
+        def run(cmd, _seen=seen, **kwargs):
+            _seen.append(kwargs["input"])
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"findings": []}', stderr="")
 
-    result = run_ghostcite(dois, runner=run)
-    sendable = [d for d in dois if d.splitlines() == [d]]
-    assert result.submitted == len(dois)
-    if not sendable:
-        assert seen == []
-        return
-    assert seen[0].splitlines() == sendable
+        result = run_ghostcite(dois, runner=run)
+        sendable = [d for d in dois if d.splitlines() == [d]]
+        refused += len(dois) - len(sendable)
+        assert result.submitted == len(dois), dois
+        if not sendable:
+            assert seen == [], dois
+            continue
+        assert seen[0].splitlines() == sendable, dois
+    # The table reaches the rule: some generated items span lines.
+    assert refused > 0
 
 
 def test_a_doi_with_spaces_around_it_is_still_sent() -> None:
@@ -301,36 +302,40 @@ def _findings(seed: int) -> list[object]:
     return out
 
 
-@pytest.mark.parametrize("seed", range(150))
 @pytest.mark.parametrize("unavailable", ["", "ghostcite stopped with exit 2: a\nb\x1b[0m"])
-def test_every_finding_is_printed_once_on_its_own_lines(seed: int, unavailable: str) -> None:
+def test_every_finding_is_printed_once_on_its_own_lines(unavailable: str) -> None:
     """A finding is printed, never dropped, and nothing in one can add a line
     to the report or reach the terminal as a control character."""
+    for seed in range(150):
+        _check_report(seed, unavailable)
+
+
+def _check_report(seed: int, unavailable: str) -> None:
     findings = _findings(seed)
     by_url = {w: f"https://doi.org/{w}" for w in _strings(seed + 1000, 4)}
     result = GateResult(submitted=3, checked=seed % 5, findings=findings, unavailable=unavailable)
 
     lines = format_gate_report(result, by_url=by_url)
 
-    assert all(isinstance(line, str) and line.isprintable() for line in lines)
-    assert "\n".join(lines).splitlines() == lines
+    assert all(isinstance(line, str) and line.isprintable() for line in lines), seed
+    assert "\n".join(lines).splitlines() == lines, seed
     headers = [line for line in lines if line.startswith("  [")]
-    assert len(headers) == len(findings)
+    assert len(headers) == len(findings), seed
     details = [line for line in lines if line.startswith("          ")]
-    assert all(len(line) <= 10 + 200 * 10 for line in details)
+    assert all(len(line) <= 10 + 200 * 10 for line in details), seed
     if unavailable:
-        assert lines[1] == "No conclusion either way -- this is not a clean result."
-        assert not any(line.startswith("submitted") for line in lines)
+        assert lines[1] == "No conclusion either way -- this is not a clean result.", seed
+        assert not any(line.startswith("submitted") for line in lines), seed
     else:
-        assert f"findings      : {len(findings)}" in lines
+        assert f"findings      : {len(findings)}" in lines, seed
         not_checked = [line for line in lines if line.startswith("NOT checked")]
-        assert bool(not_checked) == (result.checked < result.submitted)
+        assert bool(not_checked) == (result.checked < result.submitted), seed
 
 
-@pytest.mark.parametrize("finding", _findings(7) + _findings(8) + [1, b"x", object()])
-def test_finding_fields_are_always_three_strings(finding: object) -> None:
-    fields = _finding_fields(finding)
-    assert len(fields) == 3 and all(isinstance(f, str) for f in fields)
+def test_finding_fields_are_always_three_strings() -> None:
+    for finding in [*_findings(7), *_findings(8), 1, b"x", object()]:
+        fields = _finding_fields(finding)
+        assert len(fields) == 3 and all(isinstance(f, str) for f in fields), finding
 
 
 def test_text_survives_an_int_too_large_to_print() -> None:
