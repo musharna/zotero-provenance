@@ -99,6 +99,24 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### Capture's failure handling: one failure, one attempt, one URL
+
+Found by a review of `capture.py`. All three reproduced on 0.66.0 before anything
+was changed (`tests/test_capture_failure_bookkeeping.py`).
+
+- **One failed POST counted as two retry attempts.** The POST's own handler
+  queued the URL and re-raised, and the per-URL `ZoteroError` handler queued it
+  again, so a URL was abandoned after three real failures instead of five. A
+  failure is now queued in one place. That place also reports a full queue for a
+  POST cut off by a transport error, which used to overflow without a word.
+- **A failure while recording one URL's failure cost the rest of the message.**
+  When the index refused the retry-queue write or the dropped-row delete (locked,
+  full disk), the exception left the loop: later URLs were not captured and the
+  run wrote no log line. It is now that URL's error, and the loop carries on.
+- **A claim lost mid-POST consumed another session's queued sightings.** The
+  tags queued for the claim's successor were written onto the orphan item and
+  cleared from the queue. They are now left for the item the index points at.
+
 ### Five inputs the fuzzer found raised instead of answering (#53)
 
 All five reproduced on 0.66.0 before anything was changed.
