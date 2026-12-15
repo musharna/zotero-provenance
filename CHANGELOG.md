@@ -99,6 +99,25 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### `backfill_titles.py` refuses arguments it cannot honour, before it writes
+
+All four reproduced on 0.66.0 against a mocked Zotero before anything was changed.
+
+- **`--sleep -1`, `nan` or `inf` crashed after the first write.** The value went
+  straight to `time.sleep`, which raised only once the first item had been
+  repaired (or, with `--prune`, trashed), so the run died with a traceback and no
+  report. `--sleep` must now be a finite number >= 0 and is checked at parse time.
+- **`--prune --host X` swept every host.** `prune` has no host filter, so the
+  scope was dropped in silence on the one path that trashes items. The
+  combination is now a usage error (exit 2).
+- **`--limit -1` examined nothing and reported a clean pass.** It is now refused;
+  `--limit 0` still means zero.
+- **A `--host` no URL can have ran a full walk of nothing.** A URL
+  (`https://en.wikipedia.org`), a port, userinfo, whitespace or a bracketed IPv6
+  literal can never equal a stored URL's host; each is now refused with the
+  expected form. Every value a host can actually take, IPv6 and IDNA included,
+  is accepted as before.
+
 ### Five inputs the fuzzer found raised instead of answering (#53)
 
 All five reproduced on 0.66.0 before anything was changed.
