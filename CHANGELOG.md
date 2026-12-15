@@ -99,6 +99,34 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### `backfill_titles.py` lost finished work, crashed on one bad URL, and miscounted
+
+Each one reproduced against the unfixed module before anything was changed
+(`tests/test_backfill_correctness.py`).
+
+- **A reached `--limit` still pulled one more item from the listing.** When the
+  limit fell on a page's last item, that pull fetched the next page; if the fetch
+  failed, the pass raised and the counts for the items it had already repaired
+  were never printed. The pass now stops as soon as it reaches the limit, and
+  `--limit 0` makes no request to Zotero at all.
+- **One unparseable stored URL aborted a `--host` sweep.** The host check called
+  bare `urlsplit`, which raises on `https://[::1` and similar, outside the
+  per-item error handling. Such an item has no host, so it is skipped like any
+  other item not on a named host. Only that item is skipped; the rest of the pass
+  runs.
+- **`--sleep -1` wrote one item, then crashed.** `time.sleep` was first reached
+  after the first PATCH. A negative, NaN or infinite pause is now refused with a
+  `ValueError` before anything is read or written.
+- **An item served twice by offset paging was examined twice.** If a capture
+  lands between two pages, the next page serves one item again. It was fetched
+  twice and counted twice, so a dry run could promise two repairs for one item.
+  Each item is now examined at most once per pass.
+- **A dry run counted an empty title as a recovery** that the live run refuses to
+  write, so the two disagreed. They now use the same rule. `fetch_title` never
+  returns `""`, so this needed a custom fetcher passed to `backfill()`, and the
+  same applied to `hosts` given in mixed case, which matched nothing. Host
+  matching is now case-insensitive on both sides.
+
 ### Five inputs the fuzzer found raised instead of answering (#53)
 
 All five reproduced on 0.66.0 before anything was changed.
