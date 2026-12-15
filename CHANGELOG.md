@@ -127,6 +127,32 @@ All five reproduced on 0.66.0 before anything was changed.
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
 
+### `retire --apply` now removes and records only the row it planned
+
+The plan is a snapshot and the apply makes one Zotero round trip per step, so
+the index can change under a step before it runs. Three ways it went wrong,
+each reproduced against the unchanged module before the fix:
+
+- **A capture's live reservation could be deleted.** A row planned with no key
+  was re-checked only as "key is still empty", and a claim capture takes between
+  reserving a URL and its POST returning also has an empty key. If the planned
+  row was dropped and the URL re-reserved before the apply reached it, the
+  claim went instead, and the item the POST then created had nothing in the
+  index pointing at it. An empty-key row is now removed only while it still
+  holds no claim, the same line the planner draws.
+- **The retire journal could record a row the run never removed.** The journal
+  read selected by URL alone, so a row another session had replaced since the
+  plan was written to `*.retired.jsonl` as retired, with its new owner's queued
+  sightings. It now records only the planned row (or `null` when that row is
+  gone).
+- **A sighting queued during the trash call was deleted without being
+  recorded.** Queued tags were read for the journal before the trash and
+  deleted by URL after it. Only the tags the journal holds are deleted now;
+  a later one stays queued against the URL instead of vanishing.
+
+Each step's two index connections are also closed now; they were left for the
+garbage collector, which Python 3.13 reports as a `ResourceWarning`.
+
 ## 0.66.0 — 2026-11-15
 
 ### The lock kept a soupsieve with four advisories for Pythons this project still claimed; the floor is now 3.11.5
