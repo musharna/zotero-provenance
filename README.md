@@ -161,7 +161,7 @@ pip install -e ".[dev]"
 python3 -m pytest -q
 ```
 
-About 1,200 tests run by default and need no network. Ten live tests are opted
+About 1,400 tests run by default and need no network. Ten live tests are opted
 into with `-m live`. Design rationale, the deployed-root probe, and live-test
 setup: [docs/design.md](docs/design.md). Contributions: [CONTRIBUTING.md](CONTRIBUTING.md).
 
