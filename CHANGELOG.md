@@ -200,6 +200,38 @@ All five reproduced on 0.66.0 before anything was changed.
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
 
+### `verify-dois` reported a CrossRef outage as a clean library
+
+Found in a review of `doi_gate`; each one reproduced on the unfixed module first.
+
+- **A ghostcite tool error read as a clean result.** ghostcite exits 2 on a tool
+  error ("network down, unparseable input") and still prints its JSON, with
+  `with_doi` counting every DOI it parsed and only the findings it reached. Run
+  for real with CrossRef unreachable, ghostcite 0.6.5 printed `with_doi: 2,
+  findings: []` and exited 2, and `verify-dois` printed `checked: 2, findings: 0`
+  and exited 0. Any exit other than 0 or 1 is now "could not check" (exit 2),
+  and the findings it reached before stopping are still printed.
+- **Every versioned bioRxiv/medRxiv DOI was sent with its version.**
+  `.../10.1101/2020.01.01.900001v1` was checked as `10.1101/2020.01.01.900001v1`,
+  which is not a DOI, so the preprint came back unresolvable and its own
+  retraction could never be seen. The gate now reads the title resolver's rule,
+  which already dropped the version. A DOI in a preprint host's query string
+  (`/search?term=10.1101/...`) is no longer taken as cited, and a host that only
+  ends in the same letters (`evilbiorxiv.org`) is no longer a preprint host.
+- **A doi.org URL's query, fragment and percent-encoding were sent as part of
+  the DOI.** `https://doi.org/10.1234/abc?via=x` was checked as
+  `10.1234/abc?via=x`, and `%28SICI%29` reached CrossRef double-encoded. A
+  decoding that would yield whitespace or a control character is not applied,
+  so it can never put a second DOI on ghostcite's one-per-line input.
+- **A finding about an upper-case DOI did not name its library item.** ghostcite
+  lowercases DOIs; the lookup from DOI to captured URL is now case-insensitive.
+- **Text in a finding could write lines of the report.** ghostcite's messages
+  quote CrossRef metadata; a line break in it printed a line of its own (a
+  forged `findings : 0`), and an escape sequence reached the terminal.
+  Characters that are not printable are now escaped; names outside ASCII are not.
+- **Deeply nested ghostcite output raised `RecursionError`** out of
+  `run_ghostcite` instead of reporting "could not check".
+
 ### `retire_rows`: the plan a person reviews before `--apply`
 
 All three reproduced on 0.66.0 before anything was changed.
