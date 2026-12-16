@@ -109,8 +109,18 @@ def _strict(fn) -> _Run:
     unclosed = _closed_flags.count(False)
     _closed_flags.clear()
     resource = [str(w.message) for w in caught if issubclass(w.category, ResourceWarning)]
+    # The two filters above raise every other category, so with them in force
+    # nothing but a ResourceWarning can reach `caught`. Something else can only
+    # get here if `fn` loosened the filters itself (`simplefilter("always")`,
+    # say), and that would turn a warning this window exists to fail on into a
+    # quiet record. Proven live by
+    # test_the_detector_fails_when_the_code_under_test_loosens_the_filters.
     others = [w for w in caught if not issubclass(w.category, ResourceWarning)]
-    assert others == [], f"a non-resource warning was recorded, not raised: {others}"
+    if others:
+        raise AssertionError(
+            "a non-resource warning was recorded, not raised -- the code under "
+            f"test loosened the warning filters: {[str(w.message) for w in others]}"
+        )
     return _Run(outcome, unclosed, resource)
 
 
@@ -159,17 +169,40 @@ def test_the_detector_raises_a_deprecation_warning_rather_than_recording_it() ->
     assert _strict(lambda: "quiet") == _Run(("ok", "quiet"), 0, [])
 
 
-# --- bugs: connections leaked on the failure path -----------------------------
+def test_the_detector_fails_when_the_code_under_test_loosens_the_filters() -> None:
+    """The only way a non-resource warning reaches the record is code that
+    replaces the window's filters; that must fail the test, not pass it.
+
+    Seen to fail: with the `if others:` check removed from `_strict`, the
+    loosened call returns ("ok", "loosened") and `pytest.raises` reports
+    DID NOT RAISE.
+    """
+
+    def loosens():
+        warnings.simplefilter("always")
+        warnings.warn("old", DeprecationWarning, stacklevel=1)
+        return "loosened"
+
+    with pytest.raises(AssertionError, match=r"loosened the warning filters: \['old'\]"):
+        _strict(loosens)
+
+    # Positive control: the same warning with the filters left alone is raised
+    # out of the call, and reported as its outcome rather than as a failure.
+    def keeps():
+        warnings.warn("old", DeprecationWarning, stacklevel=1)
+        return "unreached"
+
+    assert _strict(keeps) == _Run(("raised", "DeprecationWarning: old"), 0, [])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "sqlite_cache.py:245-252 _connect never closes its connection when schema "
-        "application raises (e.g. a corrupt index file): ResourceWarning"
-    ),
-)
+# --- regression: fixed on master by #75, kept so it stays fixed ---------------
+
+
 def test_opening_a_corrupt_index_closes_the_connection(tmp_path: Path) -> None:
+    """sqlite_cache._connect used to leave its connection open when the schema
+    step raised (a file that is not a database): one unclosed connection and,
+    on 3.13, a ResourceWarning. Seen failing here as a strict xfail on the code
+    before #75; #75 wrapped the steps after `connect` in a close-on-failure."""
     from zotero_capture.sqlite_cache import init_db, lookup_url
 
     # Positive control: a fresh index is created, and nothing leaks.
@@ -183,7 +216,7 @@ def test_opening_a_corrupt_index_closes_the_connection(tmp_path: Path) -> None:
     run = _strict(lambda: init_db(bad))
     # The error itself is right and must stay: a corrupt index is refused.
     assert run.outcome == ("raised", "DatabaseError: file is not a database")
-    # The defect: the connection that raised is never closed.
+    # And the connection that raised is closed, not left to the collector.
     assert (run.unclosed, run.resource_warnings) == (0, [])
 
 
