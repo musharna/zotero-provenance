@@ -1009,19 +1009,22 @@ def test_repair_urls_dry_run_golden(monkeypatch, tmp_path, capsys):
     _patch_script(monkeypatch, repair_urls, tmp_path)
     assert repair_urls.main(["--db-path", str(db)]) == 0
     out = capsys.readouterr().out.splitlines()
-    # Row order is the table's; the plan steps follow the summary.
-    assert out[:4] == ["index rows: 6", "  rewrite  1", "  merge    1", "  skip     2"]
-    assert sorted(out[4:-2]) == sorted(
-        [
-            "  REWRITE https://h.example/abs/2602.06718)**",
-            "          -> https://h.example/abs/2602.06718",
-            "  MERGE   https://h.example/p)",
-            "          -> https://h.example/p",
-            "  SKIP    https://*.example.com/*  (not a URL (regex or wildcard))",
-            "  SKIP    https://h.example/q)  (claim never completed)",
-        ]
-    )
-    assert out[-2:] == ["", "Dry run. Nothing was changed. Re-run with --apply to carry this out."]
+    # Steps follow the rows in insertion (rowid) order, each correction on the
+    # line under the URL it corrects.
+    assert out == [
+        "index rows: 6",
+        "  rewrite  1",
+        "  merge    1",
+        "  skip     2",
+        "  REWRITE https://h.example/abs/2602.06718)**",
+        "          -> https://h.example/abs/2602.06718",
+        "  MERGE   https://h.example/p)",
+        "          -> https://h.example/p",
+        "  SKIP    https://*.example.com/*  (not a URL (regex or wildcard))",
+        "  SKIP    https://h.example/q)  (claim never completed)",
+        "",
+        "Dry run. Nothing was changed. Re-run with --apply to carry this out.",
+    ]
 
 
 # ---------------------------------------------------------------------- verify index
