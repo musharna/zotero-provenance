@@ -1008,7 +1008,7 @@ def test_journal_reader_answers_every_fuzzed_well_shaped_event(tmp_path: Path):
         lines = [json.dumps(e) for e in events]
         if rng.random() < 0.5:
             # A torn line, kept invalid as JSON: valid non-object JSON is the
-            # separate defect in the xfail below, not this guard's subject.
+            # separate case in the test below, not this guard's subject.
             torn = "#" + _mutate(rng, lines[0])[: rng.randint(0, 40)]
             lines.insert(rng.randint(0, len(lines)), torn)
         path.write_text("\n".join(lines) + "\n", errors="surrogateescape")
@@ -1017,13 +1017,6 @@ def test_journal_reader_answers_every_fuzzed_well_shaped_event(tmp_path: Path):
 
 
 @pytest.mark.parametrize("case", sorted(_JOURNAL_CASES))
-@pytest.mark.xfail(
-    strict=True,
-    raises=(AttributeError, KeyError, TypeError),
-    reason="one valid-JSON journal line of an unexpected shape raises out of "
-    "opjournal.unfinished_operations (opjournal.py:136, :140, :158, :161), so the "
-    "health check cannot report interrupted runs",
-)
 def test_one_odd_journal_line_does_not_hide_the_unfinished_run(tmp_path: Path, case: str):
     """`read_events` skips a line that is not JSON ("treating the whole
     journal as unreadable is not" right), but keeps any JSON value, and
