@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import multiprocessing
 import sqlite3
+import threading
 from contextlib import closing
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -160,16 +161,51 @@ class _Rows:
 class _Window:
     """Runs another session's step right after one named statement executes.
 
-    The result of the trigger statement is read in full before the other step
-    runs. Otherwise the open SELECT would hold a shared lock and the other
-    session's write would wait out the busy timeout: a deadlock this test made,
-    not one the code has.
+    The other step runs the way a second process would at that instant:
+
+    * If the code under test holds no transaction there, nothing stops the
+      other session, so its step runs to completion at once, on this thread.
+      That makes a read-then-write race deterministic.
+    * If the code under test holds a write transaction (BEGIN IMMEDIATE), a
+      real second process would block on the lock until the commit. Run
+      synchronously, that step could only time out with "database is locked",
+      a deadlock the harness made, not one the code has. So it runs on its own
+      thread, waits on the busy timeout as a process would, and is joined
+      when the code under test closes its connection. `blocked` records that
+      it had to wait.
+
+    The trigger statement's result is read in full before the other step
+    starts, so no open SELECT holds a shared lock the test itself added.
     """
 
     def __init__(self, trigger: str, action):
         self.trigger = trigger
         self.action = action
         self.fired = False
+        self.blocked = False
+        self._thread: threading.Thread | None = None
+        self._error: BaseException | None = None
+
+    def _run_concurrently(self) -> None:
+        def target():
+            try:
+                self.action()
+            except BaseException as e:  # re-raised on the test's thread by settle()
+                self._error = e
+
+        self.blocked = True
+        self._thread = threading.Thread(target=target)
+        self._thread.start()
+
+    def settle(self) -> None:
+        """Wait for a blocked step to finish, and surface anything it raised."""
+        if self._thread is not None:
+            self._thread.join(JOIN_S)
+            assert not self._thread.is_alive(), "the other session never got the lock"
+            self._thread = None
+        if self._error is not None:
+            error, self._error = self._error, None
+            raise error
 
     def wrap(self, real_connect):
         window = self
@@ -177,14 +213,26 @@ class _Window:
         class Conn:
             def __init__(self, conn):
                 self._conn = conn
+                self._opened_window = False
 
             def execute(self, sql, params=()):
                 if not window.fired and window.trigger in sql:
                     window.fired = True
+                    self._opened_window = True
                     rows = self._conn.execute(sql, params).fetchall()
-                    window.action()
+                    if self._conn.in_transaction:
+                        window._run_concurrently()
+                    else:
+                        window.action()
                     return _Rows(rows)
                 return self._conn.execute(sql, params)
+
+            def close(self):
+                self._conn.close()
+                # Only the connection the window opened on waits for it. The
+                # other session's own connection closes on the other thread.
+                if self._opened_window:
+                    window.settle()
 
             def __getattr__(self, name):
                 return getattr(self._conn, name)
@@ -451,16 +499,16 @@ def test_two_drains_replaying_one_entry_post_once(tmp_db, monkeypatch):
     assert lookup_url(tmp_db, URL)["zotero_key"] == zotero.posts[0]
 
 
-# --- pinned interleavings: bugs ---------------------------------------------
+# --- pinned interleavings: races this audit found and #75 fixed --------------
+#
+# Each was a strict xfail on 4819b66 (IntegrityError, IntegrityError, 501 == 500)
+# and was seen failing that way against the pre-#75 sqlite_cache.py. #75 put the
+# read and the write of enqueue_retry in one BEGIN IMMEDIATE transaction, so the
+# other session now waits for the commit (`window.blocked`) instead of racing.
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=sqlite3.IntegrityError,
-    reason="enqueue_retry reads then inserts outside a transaction, so a second "
-    "session queueing the same URL in between makes the INSERT raise IntegrityError",
-)
 def test_two_sessions_queueing_one_url_at_once_both_succeed(tmp_db, monkeypatch):
+    """Two sessions queue one URL at once: both succeed, two attempts counted."""
     init_db(tmp_db)
     # Positive control: sequential re-queueing updates in place.
     assert _enqueue(tmp_db, OTHER) is True
@@ -479,16 +527,12 @@ def test_two_sessions_queueing_one_url_at_once_both_succeed(tmp_db, monkeypatch)
     assert window.fired
     by_url = {e["url_canonical"]: e["attempts"] for e in retry_queue_entries(tmp_db)}
     assert by_url == {OTHER: 2, URL: 2}
+    assert window.blocked, "the other session waited for the commit"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=sqlite3.IntegrityError,
-    reason="capture.py:551 calls enqueue_retry inside `except ZoteroError`, so its "
-    "IntegrityError from a concurrent enqueue escapes capture_message and every "
-    "later URL in the message is never captured",
-)
 def test_a_racing_retry_enqueue_does_not_abort_the_rest_of_the_message(tmp_path, monkeypatch):
+    """capture.py:551 enqueues inside `except ZoteroError`, so an IntegrityError
+    there escaped capture_message and dropped every later URL in the message."""
     message = f"First {URL} and then {OTHER} as well."
 
     # Positive control: the same failure with no concurrent session.
@@ -516,15 +560,12 @@ def test_a_racing_retry_enqueue_does_not_abort_the_rest_of_the_message(tmp_path,
     assert result.urls_new == 1, "the second URL in the message was still captured"
     assert len(zotero.posts) == 1
     assert [(e.url, e.code) for e in result.errors] == [(URL, "zotero_error")]
+    assert {e["url_canonical"]: e["attempts"] for e in retry_queue_entries(raced)} == {URL: 2}
+    assert window.blocked
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="enqueue_retry counts the queue and inserts in separate statements, so "
-    "two sessions at depth RETRY_QUEUE_MAX-1 both get in and the bound is exceeded",
-)
 def test_the_retry_queue_bound_holds_against_two_sessions(tmp_db, monkeypatch):
+    """Two sessions at depth RETRY_QUEUE_MAX-1: exactly one gets in."""
     init_db(tmp_db)
     with closing(sqlite3.connect(tmp_db)) as conn, conn:
         conn.executemany(
@@ -548,6 +589,10 @@ def test_the_retry_queue_bound_holds_against_two_sessions(tmp_db, monkeypatch):
     assert _enqueue(tmp_db, "https://fixturehost.org/third") is False
     assert retry_queue_depth(tmp_db) == RETRY_QUEUE_MAX
     assert sorted(outcomes) == [False, True], "exactly one of the two racers fits"
+    assert window.blocked
+
+
+# --- pinned interleavings: bugs still open ----------------------------------
 
 
 @pytest.mark.xfail(
