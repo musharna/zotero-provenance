@@ -12,6 +12,7 @@ record, so a cleanup pass has to be reversible by a human who disagrees with it.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 
@@ -64,17 +65,31 @@ def prune(
     Holding the collection costs one (key, url) pair per item, which is small
     next to the alternative of silently skipping some of them.
     """
+    if not (math.isfinite(sleep_s) and sleep_s >= 0):
+        # Checked before the walk, not left to time.sleep: that raised after the
+        # first trash, so a bad --sleep killed the pass one item in.
+        raise ValueError(f"sleep_s must be a finite number >= 0, got {sleep_s!r}")
     result = PruneResult()
-    snapshot: list[tuple[str, str]] = []
-    for item in zotero.iter_collection_items():
-        if limit is not None and len(snapshot) >= limit:
-            break
-        url = item.get("data", {}).get("url") or ""
-        if not url:
-            continue
-        snapshot.append((item["key"], url))
+    # Keyed by item. An offset walk over a collection that grows while it is
+    # read can yield the item on a page boundary twice (an item added or edited
+    # mid-walk that sorts before the current offset shifts later entries right),
+    # and trash_item accepts an item that is already in the trash -- so the
+    # repeat was trashed, journalled and counted a second time. A later sighting
+    # replaces the url (it is the more recent) but keeps the first position.
+    snapshot: dict[str, str] = {}
+    if limit is None or limit > 0:
+        for item in zotero.iter_collection_items():
+            url = item.get("data", {}).get("url") or ""
+            if not url:
+                continue
+            snapshot[item["key"]] = url
+            # Checked as soon as the limit is met, not when the next item
+            # arrives: that waited on a page the run did not need, and failed
+            # the whole run when that page did.
+            if limit is not None and len(snapshot) >= limit:
+                break
 
-    for key, url in snapshot:
+    for key, url in snapshot.items():
         result.examined += 1
         if not is_excluded(url):
             continue
@@ -87,25 +102,33 @@ def prune(
         # was unanswerable — and that is the question you have when a pass
         # surprises you.
         seq = journal.step(target=key, action="trash", before={"url": url}) if journal else 0
+        # The try covers the trash and nothing else. It used to cover the
+        # journal writes too, so a failure to record "done" was caught here and
+        # the item -- already in the trash -- was counted, listed and journalled
+        # as a failed trash. A journal that cannot be written stops the run.
         try:
             # The snapshot url is the evidence this item was chosen on. The walk
             # completes before any write, so minutes can pass in between.
-            if not zotero.trash_item(key, expect_url=url):
-                if journal:
-                    journal.outcome(seq, "refused", "item moved since selection")
-                result.skipped += 1
-                result.skipped_urls.append(url)
-                continue
-            if journal:
-                journal.outcome(seq, "done")
-            result.trashed += 1
-            result.trashed_urls.append(url)
+            trashed = zotero.trash_item(key, expect_url=url)
         except Exception as e:  # one bad item must not abort the pass
             if journal:
                 journal.outcome(seq, "failed", str(e))
             logger.warning("prune failed for %s: %s", url, e)
             result.errors += 1
             result.error_urls.append(url)
+        else:
+            if trashed:
+                if journal:
+                    journal.outcome(seq, "done")
+                result.trashed += 1
+                result.trashed_urls.append(url)
+            else:
+                if journal:
+                    journal.outcome(seq, "refused", "item moved since selection")
+                result.skipped += 1
+                result.skipped_urls.append(url)
+        # Every attempt made a request, whatever its outcome. A refusal used to
+        # `continue` past this, so a run of them hit the API back to back.
         if sleep_s:
             time.sleep(sleep_s)
     return result
@@ -122,11 +145,14 @@ def format_prune_report(result: PruneResult, *, dry_run: bool) -> list[str]:
     """
     lines: list[str] = []
     if dry_run:
-        lines += [f"  would trash: {url}" for url in result.selected]
+        lines += [f"  would trash: {_shown(url)}" for url in result.selected]
     else:
-        lines += [f"  trashed: {url}" for url in result.trashed_urls]
-        lines += [f"  refused: {url}  (moved since it was selected)" for url in result.skipped_urls]
-        lines += [f"  error:   {url}" for url in result.error_urls]
+        lines += [f"  trashed: {_shown(url)}" for url in result.trashed_urls]
+        lines += [
+            f"  refused: {_shown(url)}  (moved since it was selected)"
+            for url in result.skipped_urls
+        ]
+        lines += [f"  error:   {_shown(url)}" for url in result.error_urls]
 
     verb = "would trash" if dry_run else "trashed"
     count = result.would_trash if dry_run else result.trashed
@@ -139,3 +165,15 @@ def format_prune_report(result: PruneResult, *, dry_run: bool) -> list[str]:
         lines.append("")
         lines.append("These are in the Zotero trash, not deleted. Restore from any client.")
     return lines
+
+
+def _shown(url: str) -> str:
+    """The url with every non-printable character written as its escape.
+
+    Stored urls with control characters are real (retire has a tier for the
+    ones pasted from terminal output), and prune selects them. Printed raw,
+    `ESC[2K CR` erased the very line that said the item was trashed, and a
+    newline could forge a line of its own. Printable text, non-ASCII included,
+    is left exactly as stored.
+    """
+    return "".join(ch if ch.isprintable() else repr(ch)[1:-1] for ch in url)
