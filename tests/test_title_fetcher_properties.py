@@ -112,6 +112,26 @@ def test_the_linear_scan_matches_the_old_regex_exactly(seed: int):
         assert _whole_title_span(bytearray(raw)) == want_b, (seed, case, raw)
 
 
+@pytest.mark.parametrize("seed", range(4))
+def test_the_resumable_check_agrees_with_a_fresh_scan_at_every_chunk(seed: int):
+    """`_TitleArrival` resumes where it stopped; it must never disagree with
+    scanning the whole buffer afresh, however the bytes are split, including
+    an opener or closer cut across chunks."""
+    rng = random.Random(3000 + seed)
+    for case in range(300):
+        doc = _random_doc(rng).encode()
+        arrival, buffer = tf._TitleArrival(), bytearray()
+        i = 0
+        while i < len(doc):
+            step = rng.randint(1, 4)
+            buffer += doc[i : i + step]
+            i += step
+            want = _whole_title_span(buffer) is not None
+            assert arrival.complete(buffer) == want, (seed, case, bytes(buffer))
+            if want:
+                break
+
+
 @pytest.mark.parametrize(
     "doc, span",
     [

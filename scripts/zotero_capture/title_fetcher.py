@@ -235,6 +235,43 @@ def _whole_title_span(text: str | bytes | bytearray, pos: int = 0) -> tuple[int,
     return tag.end(), end.start()
 
 
+class _TitleArrival:
+    """`_whole_title_span(buffer) is not None`, kept up to date as the buffer grows.
+
+    The read loop asks after every chunk. Asking `_whole_title_span` afresh
+    rescans from byte 0 each time, which is quadratic in the chunk count: 256 KiB
+    in 64-byte chunks cost 0.15 s against 2.8 ms for 32 KiB. This keeps where each
+    of the three scans got to and resumes there, backing up only far enough to
+    catch an opener or closer split across chunks. Same verdict, linear total.
+    """
+
+    _OPEN_LEN = len(b"<title")
+    _CLOSE_LEN = len(b"</title>")
+
+    def __init__(self) -> None:
+        self._content_at: int | None = None  # just past the opener's `>`
+        self._opener_end: int | None = None  # just past `<title`
+        self._resume = 0
+
+    def complete(self, buffer: bytes | bytearray) -> bool:
+        if self._opener_end is None:
+            m = _TITLE_OPEN_BYTES_RE.search(buffer, self._resume)
+            if m is None:
+                self._resume = max(0, len(buffer) - (self._OPEN_LEN - 1))
+                return False
+            self._opener_end = self._resume = m.end()
+        if self._content_at is None:
+            gt = buffer.find(b">", self._resume)
+            if gt < 0:
+                self._resume = len(buffer)
+                return False
+            self._content_at = self._resume = gt + 1
+        if _TITLE_CLOSE_BYTES_RE.search(buffer, self._resume) is None:
+            self._resume = max(self._content_at, len(buffer) - (self._CLOSE_LEN - 1))
+            return False
+        return True
+
+
 def _source_offset(text: str, line: int, column: int) -> int:
     """html.parser's (line, column) position as an index into `text`.
 
@@ -491,6 +528,7 @@ def _fetch_title_raw(url: str, *, client: httpx.Client | None = None) -> str:
             if "html" not in ctype.lower():
                 return url
             buffer = bytearray()
+            arrival = _TitleArrival()
             complete = False
             whole_document = False
             for chunk in resp.iter_bytes():
@@ -507,7 +545,7 @@ def _fetch_title_raw(url: str, *, client: httpx.Client | None = None) -> str:
                 # </TITLE> stops the read, and a stray "</title>" inside a script
                 # cannot stop it early, because there is no opening tag in front
                 # of it to complete the pattern.
-                if not complete and _whole_title_span(buffer) is not None:
+                if not complete and arrival.complete(buffer):
                     complete = True
                 # Reading does not stop at the title any more. Whether these
                 # bytes are the resource at all is decided from how much prose

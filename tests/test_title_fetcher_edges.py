@@ -113,6 +113,37 @@ def test_cleaning_a_title_full_of_unclosed_markup_is_linear():
     assert _clean_title("H<sub>2</sub>O and <i>E. coli</i>") == "H2O and E. coli"
 
 
+def test_checking_for_the_title_after_every_chunk_is_linear_in_the_page(monkeypatch):
+    """The read loop asked "has a whole title arrived?" after every chunk by
+    rescanning the buffer from byte 0, so many small chunks were quadratic:
+    measured before the fix, 8x the bytes in 64-byte chunks cost 52x the time
+    (2.8 ms -> 146 ms). Bounded today by the deadline and MAX_BYTES, but it is
+    the shape this file exists to remove. The clock is frozen so the deadline
+    cannot cut the larger read short and flatter the ratio.
+    """
+
+    class _Frozen:
+        def monotonic(self):
+            return 0.0
+
+    monkeypatch.setattr(tf, "time", _Frozen())
+
+    def read(n: int) -> tuple[str, float]:
+        doc = b"<html><head><title>" + b"x" * n  # an opener that never closes
+        parts = [doc[i : i + 64] for i in range(0, len(doc), 64)]
+        got = _fetch(_html(*parts))
+        return got, _best_of(lambda: _fetch(_html(*parts)))
+
+    small_got, small_s = read(32 * 1024)
+    big_got, big_s = read(MAX_BYTES - 64)
+    assert small_got == big_got == URL
+    # 8x the bytes: linear work is ~8x; the rescan was ~50x.
+    assert big_s < small_s * 20, (small_s, big_s)
+    # Positive control: a title dribbled in the same small chunks is still found.
+    whole = b"<html><head><title>Dribbled</title></head>" + _PROSE
+    assert _fetch(_html(*[whole[i : i + 64] for i in range(0, len(whole), 64)])) == "Dribbled"
+
+
 # --- 2. an internationalised host is checked and pinned as itself ----------
 
 
