@@ -514,11 +514,6 @@ def _replay_through_capture(db: Path, zotero, ledger: Path):
     return replay
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="drain dequeues an entry whose replay was REFUSED (stale root, identity "
-    "mismatch) and counts it recovered, deleting the only record a write is owed",
-)
 def test_a_refused_replay_is_not_a_recovery(tmp_path, monkeypatch):
     # Positive control: a clean replay writes the item and earns the dequeue.
     ok_db = tmp_path / "ok.db"
