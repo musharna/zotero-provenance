@@ -263,6 +263,27 @@ All five reproduced on 0.66.0 before anything was changed.
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
 
+### `move_url` could still move one store without the other
+
+All four reproduced on 0.66.0 before anything was changed
+(`tests/test_url_move.py`).
+
+- **A destination another row already held moved the item, then raised.** A
+  repair plans from a snapshot; if another session captured the corrected URL
+  before `--apply`, the item was PATCHed to it and only then did the index
+  UPDATE hit the primary key, so the library held two items at one address
+  while the index still filed this one under the old one. It is now refused
+  before the item is touched, and the pass counts a skip.
+- **A row dropped or recaptured for another item before the call still moved
+  the item.** The "index row was replaced" check ran after the item write, so
+  it could only report the half-move. Both index facts are now read first.
+- **The row and its queued tags moved in separate statements.** A locked index
+  between them left the row at the new address and its sightings at the old
+  one, where nothing ever drains them. They move in one transaction now; a
+  failure rolls both back and is raised.
+- **A blank destination is refused.** Moving to `""` erased the captured
+  address from both stores at once.
+
 ### `corroborate_github` could lose a run to one row, and overwrite a newer outcome
 
 All five reproduced on 0.66.0 before anything was changed.
