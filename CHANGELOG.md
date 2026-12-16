@@ -153,6 +153,34 @@ All five reproduced on 0.66.0 before anything was changed.
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
 
+### `verify_index` wrote an index it was asked to read, and one bad row ended the report
+
+Each reproduced on 0.66.0 by a test first; `tests/test_verify_index.py`.
+
+- **A mistyped `--db-path` created an empty index and reported the whole
+  collection as stranded.** The script says "Read-only. Nothing here writes."
+  and called `init_db`, which creates the file, its parent directories and every
+  migration. It now opens the index `mode=ro` and writes nothing. A path with no
+  file is still read as an empty index, with the same exit status, but the report
+  says `no index file at <path>; reading it as empty` and nothing is created. An
+  index too old to have `pending_key`/`claimed_at` is read as it is, those
+  columns as `''`.
+- **One unreadable `claimed_at` aborted the report mid-print.** An unparseable
+  stamp raised `ValueError` and a stamp with no timezone raised `TypeError`,
+  losing every section after it and the exit status. Such a claim is now listed
+  as `claimed_at unreadable: '...'` or `claimed_at has no timezone: '...'`, and a
+  stamp ahead of the clock as `claimed_at is 1h in the future; check the
+  writer's clock` instead of `claimed -3600s ago; in flight`.
+- **`--show -1` printed all but one example and then "... and N+1 more".** A
+  negative `--show` is now refused by argparse (exit 2) before the library is
+  read. `--show 0` (counts only) is unchanged.
+- **`compare` could file the same item two ways.** Rows with no Zotero key were
+  grouped under `""`, so an item read without a key "matched" every unfinished
+  claim as a URL disagreement; and the duplicate check read the item's URL
+  unstripped while the disagreement check stripped it, filing a padded
+  duplicate as merely stranded. Both checks now read one stripped URL, and only
+  keyed rows are matched to items.
+
 ### The index module: a scope that leaked, a date that rewound, a race that crashed
 
 From a correctness review of `sqlite_cache.py`. Each reproduced on the
