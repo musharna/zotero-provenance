@@ -392,11 +392,6 @@ def _state_db(tmp_path: Path) -> Path:
     return path
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="drain.py:105-115 ignores CaptureResult.refused: a stale-root replay writes "
-    "nothing yet the entry is dequeued and reported 'recovered'",
-)
 def test_a_refused_replay_is_not_reported_as_recovered(monkeypatch, tmp_path, capsys):
     # Positive control: a current root replays, POSTs once and dequeues.
     db = _state_db(tmp_path)
@@ -651,11 +646,6 @@ def test_retire_records_an_interrupted_run_as_failed_not_clean(tmp_path: Path) -
     assert lookup_url(db, JUNK_URL)["zotero_key"] == "K1"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="repair.py:212-219 closes its own journal with __exit__(None, None, None), so "
-    "an interrupted repair is journalled as a clean finish (failed=None)",
-)
 def test_repair_records_an_interrupted_run_as_failed_not_clean(tmp_path: Path) -> None:
     db = tmp_path / "idx.db"
     init_db(db)
@@ -735,11 +725,6 @@ def test_journal_run_states_finished_failed_and_unfinished(tmp_path: Path) -> No
     assert len(read_events(db)) == len(events) + 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="opjournal.py:65-71 appends after a torn tail without a newline, so the next "
-    "run's start record is glued to the fragment and lost; its interruption goes unreported",
-)
 def test_an_interrupted_run_after_a_torn_tail_is_still_reported(tmp_path: Path) -> None:
     # Positive control: on a clean journal an interrupted run is reported.
     clean = tmp_path / "clean.db"
