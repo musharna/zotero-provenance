@@ -153,6 +153,27 @@ All five reproduced on 0.66.0 before anything was changed.
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
 
+### Four inputs that broke the integrity-incident ledger
+
+All four reproduced on 0.66.0 before anything was changed.
+
+- **A read could create the ledger.** The readers checked that `health.db`
+  existed and then opened it, and opening creates a missing file. A ledger
+  removed in between came back as an empty database, which every later health
+  check reports as unreadable, so the check failed on every session start of a
+  healthy install. Readers now open with `mode=rw`, which never creates: a
+  ledger that is gone reads as "no incidents", and one that is there but cannot
+  be opened still raises.
+- **`--list-incidents --limit` past 2^63 crashed** with `datatype mismatch`. A
+  limit larger than the number of incidents now lists them all.
+- **One non-UTF-8 byte in `--ack` threw away the whole command.** It reached
+  the ledger as a lone surrogate, which SQLite cannot bind, and the error rolled
+  back every valid id acknowledged before it. It is now reported as an unknown
+  id, and the rest of the batch is resolved.
+- **A failed journal write leaked its database connection.** `open_incident` on
+  a corrupt ledger left the handle open until garbage collection, once per
+  failing citation. It is now closed before the error propagates.
+
 ### `verify_index` wrote an index it was asked to read, and one bad row ended the report
 
 Each reproduced on 0.66.0 by a test first; `tests/test_verify_index.py`.
