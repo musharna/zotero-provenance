@@ -223,13 +223,6 @@ def test_identity_row_does_not_depend_on_the_wall_clock(tmp_path, monkeypatch):
 # --- order of sightings ---------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "update_last_seen overwrites url_index.last_seen unconditionally, so a drain "
-        "replaying an older seen_date moves last_seen backwards"
-    ),
-)
 def test_last_seen_does_not_depend_on_the_order_sightings_arrive(tmp_path, monkeypatch):
     url = "https://www.nature.com/articles/s41586-021-03819-2"
     now = datetime(2026, 12, 11, 8, 0, tzinfo=timezone.utc)
@@ -424,13 +417,6 @@ def test_unfinished_operations_are_newest_first_across_utc_offsets(tmp_path):
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "unfinished_operations orders ties in its one-second ts by journal order, "
-        "oldest first, while promising newest first"
-    ),
-)
 def test_unfinished_operations_same_second_is_newest_first(tmp_path):
     db = tmp_path / "index.db"
     events = [
@@ -443,12 +429,12 @@ def test_unfinished_operations_same_second_is_newest_first(tmp_path):
     ops = unfinished_operations(db)
     # Positive control: the run that ended is not reported.
     assert sorted(o["op_id"] for o in ops) == ["new", "old"]
-    # The defect: the later line in an append-only journal started later.
+    # The later line in an append-only journal started later.
     assert [o["op_id"] for o in ops] == ["new", "old"]
 
 
 def test_unfinished_operations_orders_by_time_within_one_offset(tmp_path):
-    """The ordering that does hold today, so the two xfails above are narrow."""
+    """The ordering within one offset, so the xfail above stays narrow."""
     db = tmp_path / "index.db"
     events = [
         {"op_id": "a", "command": "prune", "event": "start", "ts": "2026-12-15T09:00:00+0000"},
