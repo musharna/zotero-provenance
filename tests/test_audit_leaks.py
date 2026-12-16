@@ -140,13 +140,6 @@ def _fresh_index(path: Path) -> Path:
 # --- the index: sqlite_cache -------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "sqlite_cache._connect does not close its connection when the schema "
-        "step raises, so every call on an unreadable index leaves one open"
-    ),
-)
 def test_index_connection_is_closed_when_the_index_cannot_be_opened(tmp_path, sqlite_tracker):
     # Positive control: on a healthy index, a run of the public API opens
     # connections and closes every one of them.
@@ -260,13 +253,6 @@ def test_capture_closes_every_connection_on_success_and_on_a_failed_post(tmp_pat
 # --- the health ledger -------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "health_ledger._connect(create=True) does not close its connection when "
-        "the schema script raises, so open_incident on an unreadable health.db leaks it"
-    ),
-)
 def test_ledger_connection_is_closed_when_health_db_cannot_be_opened(tmp_path, sqlite_tracker):
     # Positive control: a healthy ledger, written and read, closes everything.
     good = tmp_path / "good" / "health.db"
@@ -367,13 +353,6 @@ def _index_urls(db: Path) -> list[str]:
         return [r[0] for r in conn.execute("SELECT url_canonical FROM url_index ORDER BY 1")]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "retire_rows.main passes a bare sqlite connect to apply_retire, whose "
-        "`with connect(...) as conn` commits but never closes: two connections leak per row"
-    ),
-)
 def test_retire_rows_apply_closes_its_connections(tmp_path, monkeypatch, sqlite_tracker, capsys):
     import retire_rows
 
