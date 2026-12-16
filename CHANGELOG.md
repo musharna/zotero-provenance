@@ -127,6 +127,31 @@ All five reproduced on 0.66.0 before anything was changed.
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
 
+### The index module: a scope that leaked, a date that rewound, a race that crashed
+
+From a correctness review of `sqlite_cache.py`. Each reproduced on the
+unfixed module by a test before anything was changed.
+
+- **`--only-host` matched the name anywhere in the URL, and missed it beside a
+  port.** The filter was LIKE patterns, and the `%` in `https://%.host/%` spans
+  `/` and `?`: a scoped run of `wikipedia.org` also took
+  `https://evil.test/x.wikipedia.org/y` and `…?u=https://a.wikipedia.org`, while
+  `https://wikipedia.org:8443/b` matched no pattern and was skipped. The host is
+  now parsed out of each URL and compared on a label boundary. `--only-host ::1`
+  (unbracketed) now matches IPv6 rows, and `--only-host "[]"` is refused as
+  empty instead of matching nothing.
+- **A drain could rewind `last_seen`.** It replays a queued URL with the date it
+  was seen, and that date was written over a later sighting, sometimes to before
+  `first_seen`. `last_seen` now only moves forward.
+- **Two sessions queueing the same failed URL at once crashed one of them.**
+  `enqueue_retry` read and then inserted in two transactions; the second insert
+  raised `IntegrityError` out of capture's error handler and the rest of that
+  message was lost. The read and write now share one write transaction.
+- **An index file that is not a database leaked a connection** on every open
+  attempt; the connection is now closed when opening fails.
+- **`--limit` past 2^63-1 raised `sqlite3.IntegrityError`** ("datatype
+  mismatch"); it is now a `ValueError`, like a negative limit.
+
 ### `zotero_client`: an item key could write outside `/items/`, and four other edge inputs
 
 Each reproduced against a mocked Zotero before anything was changed
