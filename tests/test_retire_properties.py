@@ -322,8 +322,9 @@ def test_a_plan_applied_twice_does_nothing_the_second_time(tmp_path: Path) -> No
     first = apply_retire(steps, db_path=db, zotero=_Zotero({}), connect=_connect)
     second = apply_retire(steps, db_path=db, zotero=_Zotero({}), connect=_connect)
     assert first == {"trashed": 1, "row_only": 0, "failed": 0, "skipped": 0}
-    # The trash is idempotent in Zotero, so it counts; the row is already gone.
-    assert second["failed"] == 0
+    # The trash is idempotent in Zotero, but the row is already gone, so the
+    # step did not complete and is not counted as work done.
+    assert second == {"trashed": 0, "row_only": 0, "failed": 0, "skipped": 1}
     refused = [e for e in read_events(db) if e.get("event") == "outcome"][-1]
     assert refused["state"] == "refused"
     journal = [json.loads(x) for x in journal_path(db).read_text().splitlines()]

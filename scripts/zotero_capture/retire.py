@@ -305,9 +305,12 @@ def _retire_steps(steps, *, db_path, zotero, connect, clock, journal, ops, count
                     ops.outcome(seq, "refused", "no longer the planned item")
                     counts["skipped"] += 1
                     continue
-                counts["trashed"] += 1
-            else:
-                counts["row_only"] += 1
+            # Nothing is counted until the row is gone. Counted when Zotero
+            # answered, a refused drop still read as completed work and a drop
+            # that raised counted one step twice, as trashed AND failed. The
+            # counts now say what the operation journal says: done, refused or
+            # failed, once per step.
+            #
             # Compare-and-swap on the pair that was PLANNED. Deleting by URL
             # alone deleted whatever row held that URL now -- and between the
             # plan and here, another session can drop this row and capture can
@@ -326,12 +329,19 @@ def _retire_steps(steps, *, db_path, zotero, connect, clock, journal, ops, count
                         [(step.url, tag) for tag in tags],
                     )
             if not dropped:
+                # Skipped: the step did not complete. Its item, if it had one,
+                # is in Zotero's trash all the same, so the log says so by key.
                 logger.warning(
-                    "retired %s but its index row was replaced or claimed since the plan;"
-                    " leaving the new row alone",
-                    step.zotero_key or "(no item)",
+                    "%s, but the index row for %s was replaced or claimed since the plan;"
+                    " leaving the new row alone and counting the step as skipped",
+                    f"trashed item {step.zotero_key}" if step.zotero_key else "no item to trash",
+                    step.url,
                 )
-            ops.outcome(seq, "done" if dropped else "refused", "" if dropped else "row replaced")
+                ops.outcome(seq, "refused", "row replaced")
+                counts["skipped"] += 1
+                continue
+            ops.outcome(seq, "done")
+            counts["trashed" if step.zotero_key else "row_only"] += 1
         except Exception as e:  # noqa: BLE001 - one bad row must not stop the pass
             logger.error("retire failed for %s: %s", step.url, e)
             ops.outcome(seq, "failed", str(e))

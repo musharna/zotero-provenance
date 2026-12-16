@@ -178,6 +178,16 @@ each reproduced against the unchanged module before the fix:
 Each step's two index connections are also closed now; they were left for the
 garbage collector, which Python 3.13 reports as a `ResourceWarning`.
 
+The summary line's counts now say what happened to each step, once.
+`trashed` and `rows dropped without an item` were counted when Zotero
+answered, before the row was dropped. So a step whose row had been replaced or
+claimed since the plan, which the fixes above now leave alone, was still
+reported as completed, and a drop that raised counted one step as both
+trashed and failed. A step now counts as `trashed` or `row_only` only once its
+row is gone, and otherwise as `skipped` or `failed`, matching the operation
+journal. An item trashed for a step whose row was then refused is named in the
+log.
+
 ## 0.66.0 — 2026-11-15
 
 ### The lock kept a soupsieve with four advisories for Pythons this project still claimed; the floor is now 3.11.5

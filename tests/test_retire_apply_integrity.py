@@ -109,7 +109,10 @@ def test_a_row_only_step_does_not_delete_a_claim_taken_since_the_plan(tmp_path: 
     assert claimed == [], f"a live claim was journalled as retired: {claimed}"
     # Positive control: the row that was NOT touched since the plan still goes.
     assert OTHER_JUNK not in left
-    assert counts["row_only"] == 2  # both were dispatched as row-only steps
+    # And the summary says so: one row dropped, one step refused. Counting the
+    # refused step as "dropped without an item" told the operator the unsafe
+    # thing had happened (PR #82 review).
+    assert counts == {"trashed": 0, "row_only": 1, "failed": 0, "skipped": 1}
 
 
 def test_the_journal_never_records_a_replacement_row_as_retired(tmp_path: Path) -> None:
@@ -135,8 +138,13 @@ def test_the_journal_never_records_a_replacement_row_as_retired(tmp_path: Path) 
         )
     queue_pending_tags(db, JUNK, ["project:k2-owner"])
 
-    apply_retire(steps, db_path=db, zotero=_Zotero(), connect=_connect)
+    zotero = _Zotero()
+    counts = apply_retire(steps, db_path=db, zotero=zotero, connect=_connect)
 
+    # The replaced step's row was refused, so that step is not completed work,
+    # whatever happened to its item; the log line names the trashed item.
+    assert sorted(zotero.trashed) == ["K1", "K3"]
+    assert counts == {"trashed": 1, "row_only": 0, "failed": 0, "skipped": 1}
     by_url = {(e["row"] or {}).get("url_canonical"): e for e in _journal(db)}
     replaced = [e for e in _journal(db) if e["row"] is not None and e["row"]["zotero_key"] == "K2"]
     assert replaced == [], f"K2's row was journalled as retired: {replaced}"
@@ -208,3 +216,62 @@ def test_every_connection_the_pass_opens_is_closed(tmp_path: Path) -> None:
     # Positive control: closing them did not lose the writes.
     assert counts == {"trashed": 1, "row_only": 1, "failed": 0, "skipped": 0}
     assert _index(db) == {}
+
+
+class _LockedOnDelete:
+    """A connection whose url_index DELETE fails, as a busy index would."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def execute(self, sql, params=()):
+        if sql.lstrip().startswith("DELETE FROM url_index"):
+            raise sqlite3.OperationalError("database is locked")
+        return self._conn.execute(sql, params)
+
+    def executemany(self, sql, seq):
+        return self._conn.executemany(sql, seq)
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return self._conn.__exit__(*exc)
+
+
+def test_a_step_is_counted_once_even_when_its_row_drop_fails(tmp_path: Path) -> None:
+    """`trashed` was counted the moment Zotero answered, before the row went.
+
+    So a drop that then raised counted the same step as trashed AND failed: the
+    counts summed to more steps than the plan held, and the summary claimed a
+    completed retirement for a row still in the index (PR #82 review).
+    """
+    db = tmp_path / "idx.db"
+    init_db(db)
+    _insert(db, JUNK, "K1")
+    _insert(db, OTHER_JUNK, "K3")
+    steps = plan_retire(_rows(db))
+
+    def connect(path):
+        conn = _connect(path)
+        # Only the step for JUNK hits a busy index.
+        return _LockedOnDelete(conn) if connect.busy else conn
+
+    connect.busy = False
+    calls: list[str] = []
+
+    def _during(key, _url):
+        calls.append(key)
+        connect.busy = key == "K1"
+
+    counts = apply_retire(steps, db_path=db, zotero=_Zotero(_during), connect=connect)
+
+    assert sum(counts.values()) == len(steps), f"a step was counted twice: {counts}"
+    assert counts == {"trashed": 1, "row_only": 0, "failed": 1, "skipped": 0}
+    left = _index(db)
+    assert JUNK in left  # the failed step's row is still there...
+    # ...and the positive control: the other step completed and is counted.
+    assert OTHER_JUNK not in left and sorted(calls) == ["K1", "K3"]
