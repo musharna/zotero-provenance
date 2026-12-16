@@ -416,12 +416,6 @@ def test_an_undecodable_byte_in_the_journal_does_not_hide_an_interrupted_run(
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="OperationJournal._write appends after a torn final line without a "
-    "separator, so the next run's start record merges into it and is lost",
-)
 def test_a_run_after_a_torn_journal_tail_is_still_reported_when_interrupted(
     tmp_path: Path,
 ) -> None:
