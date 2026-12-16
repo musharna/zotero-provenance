@@ -338,11 +338,15 @@ def test_move_url_refuses_misuse_before_any_request(tmp_db: Path) -> None:
 
         # Positive control: a real move writes both stores.
         assert move_url(tmp_db, z, zotero_key=KEY, old=URL, new=URL_B, connect=connect) == ""
-        # And repeating it is refused: the item is no longer at the old URL.
+        assert fake.requests, "the positive control must reach the library"
+        # And repeating it is refused: no index row holds the old URL any more,
+        # so the move is refused by the preflight, before the item is touched.
+        requests_before_repeat = list(fake.requests)
         assert (
             move_url(tmp_db, z, zotero_key=KEY, old=URL, new=URL_B, connect=connect)
-            == "item is gone, trashed, or no longer the one selected"
+            == "index row was replaced"
         )
+        assert fake.requests == requests_before_repeat, "a repeated move must not touch the library"
     assert fake.items[KEY]["url"] == URL_B
     assert lookup_url(tmp_db, URL) is None
     assert lookup_url(tmp_db, URL_B)["zotero_key"] == KEY
