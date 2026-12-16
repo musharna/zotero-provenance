@@ -276,7 +276,10 @@ def test_drain_abandons_at_the_attempt_limit_and_replays_just_below_it(db: Path)
         urls_deferred: list = []
 
     def replay(entry):
+        # A real recovery files the item: drain counts a replay as recovered
+        # only when the index then holds a Zotero item for the URL.
         replayed.append(entry["url_canonical"])
+        insert_url(db, entry["url_canonical"], "KKKK7777", TODAY)
         return Clean()
 
     result = drain(db, replay=replay)
@@ -298,7 +301,14 @@ def test_a_deferred_replay_leaves_the_entry_exactly_as_it_was(db: Path) -> None:
             self.errors = []
             self.urls_deferred = deferred
 
-    result = drain(db, replay=lambda e: Outcome([URL] if e["url_canonical"] == URL else []))
+    def replay(entry):
+        if entry["url_canonical"] == URL:
+            return Outcome([URL])
+        # The clean replay files its item, which is what makes it a recovery.
+        insert_url(db, entry["url_canonical"], "KKKK7777", TODAY)
+        return Outcome([])
+
+    result = drain(db, replay=replay)
     assert result.still_failing_urls == [URL]
     assert result.recovered_urls == [OTHER]  # positive control
     after = {e["url_canonical"]: e for e in retry_queue_entries(db)}
