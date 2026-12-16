@@ -295,6 +295,78 @@ def test_a_title_is_still_cleaned_once(source: bytes, expected: str):
     assert _fetch(_html(page)) == expected
 
 
+# --- 4b. html.parser's (line, column) maps back to the right index ---------
+#
+# `_title_source` turns bs4's (sourceline, sourcepos) into an index with its
+# own line counting. These cases put the <title> past line 1, after the line
+# endings and encodings a real head carries, so an off-by-one in that arithmetic
+# has somewhere to show.
+
+_HEADS = {
+    "lf": "<!doctype html>\n<html>\n<head>\n  <meta x>\n  <TITLE lang=en>{t}</TITLE>\n",
+    "crlf": "<!doctype html>\r\n<html>\r\n<head>\r\n  <title>{t}</title>\r\n",
+    "lone-cr": "<html>\r<head>\r<title>{t}</title>\r",
+    "bom": "﻿<html>\n<head>\n<title>{t}</title>\n",
+    "non-ascii-before": "<html>\n<!-- café 日本 \U0001f600 -->\n<head><title>{t}</title>\n",
+    "deep": "\n" * 500 + "<head>" + " " * 300 + "<title>{t}</title>",
+}
+
+
+def _start_tag_positions(text: str) -> list[tuple[str, int, int]]:
+    """Every start tag with the (line, column) the real html.parser reports."""
+    from html.parser import HTMLParser
+
+    seen: list[tuple[str, int, int]] = []
+
+    class _Recorder(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            seen.append((tag, *self.getpos()))
+
+    parser = _Recorder()
+    parser.feed(text)
+    parser.close()
+    return seen
+
+
+@pytest.mark.parametrize("name", sorted(_HEADS))
+def test_every_position_html_parser_reports_maps_to_its_tag(name: str):
+    """Checked against the real html.parser, not against a belief about how it
+    counts: every start tag it reports, the offset must land on that tag's `<`."""
+    text = _HEADS[name].format(t="Real") + "<body><p>x</p><br></body>"
+    positions = _start_tag_positions(text)
+    # Off line 1, or (lone CR, which html.parser does not count) far along it.
+    assert any(t == "title" and (line > 1 or col > 0) for t, line, col in positions), positions
+    for tag, line, column in positions:
+        offset = tf._source_offset(text, line, column)
+        assert text[offset : offset + 1 + len(tag)].lower() == f"<{tag}", (tag, line, column)
+
+
+# The same heads, served: a commented-out decoy title sits both on the line
+# above the real one and earlier on its own line, so an offset that lands even
+# one line early is caught taking the decoy rather than passing by luck.
+_DECOY = "<!-- <title>Decoy</title> -->"
+
+
+@pytest.mark.parametrize("name", sorted(_HEADS))
+@pytest.mark.parametrize("charset", ["utf-8", "iso-8859-1"])
+def test_a_title_past_the_first_line_is_found_in_every_encoding(name: str, charset: str):
+    head = _HEADS[name].format(t="Caf\u00e9 &amp; Menu")
+    if charset != "utf-8":
+        head = head.replace(" \u65e5\u672c \U0001f600", "")  # not encodable in latin-1
+        head = head.lstrip("\ufeff")  # a UTF-8 BOM is not a latin-1 one
+    eol = "\r\n" if name == "crlf" else "\r" if name == "lone-cr" else "\n"
+    lines = head.split(eol)
+    at = next(i for i, line in enumerate(lines) if "<title" in line.lower())
+    opener = lines[at].lower().index("<title")
+    lines[at] = lines[at][:opener] + _DECOY + lines[at][opener:]
+    lines.insert(at, "    " + _DECOY)
+    doc = eol.join(lines).replace("<head>", f'<head><meta charset="{charset}">', 1)
+    page = doc.encode(charset) + b"</head>" + _PROSE
+    assert page.count(b"Decoy") == 2
+
+    assert _fetch(_html(page)) == "Caf\u00e9 & Menu"
+
+
 # --- 5. only a success is a page --------------------------------------------
 
 
