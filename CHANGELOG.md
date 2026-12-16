@@ -99,6 +99,32 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### `repair-urls` stopped one strip short, and planned two rewrites onto one address
+
+A correctness review of `repair.py`. Each defect reproduced on 0.66.0 in
+`tests/test_repair_review.py` before anything was changed.
+
+- **A bold link followed by a pipe, a backslash or a colour reset was called a
+  wildcard.** The `**` run was stripped only when it was the last thing in the
+  row, and the tail behind it was cut afterwards, so `…/s41586**|` came out as
+  `…/s41586**`, read as a wildcard, and was skipped as "not a URL" on every run.
+  With an escape or a backslash in place of the pipe, `retire` (which defers to
+  repair) then filed the row as HARD junk and a bare `--apply` trashed a source
+  whose address was recoverable. The strips now repeat until nothing changes,
+  so a corrected URL is a fixed point and a second run is a no-op.
+- **Two damaged rows for one address were both planned as rewrites.** The second
+  moved its Zotero item, then hit the index's primary key, counted a failure, and
+  left the library and the index disagreeing about that item; every later run
+  was refused. The second copy is now planned as a merge into the first.
+- **An interrupted `--apply` journalled a clean end.** The run's end record said
+  `failed: null` after a Ctrl-C or `SystemExit`; it now names the exception, as
+  the operations journal promises.
+- **One row with a NULL or binary URL aborted the whole plan** with `TypeError`.
+  It is listed as a skip now and the other rows are planned.
+- **The bracket closing an IPv6 literal was cut as a stray tail**, so
+  `https://[2606:4700::1111]**` "corrected" to `https://[2606:4700::1111` and
+  was not repaired, and a healthy authority-only IPv6 address was altered.
+
 ### Five inputs the fuzzer found raised instead of answering (#53)
 
 All five reproduced on 0.66.0 before anything was changed.
