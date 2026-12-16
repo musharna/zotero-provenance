@@ -598,11 +598,6 @@ def _load_setup(monkeypatch: pytest.MonkeyPatch):
     return mod
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="scripts/zotero_setup.py:162 writes ~/.config/... even when ZOTERO_SECRETS_FILE is "
-    "set, while hooks/lib.sh:12 and commands/zotero-setup.md read ZOTERO_SECRETS_FILE",
-)
 def test_setup_writes_credentials_where_the_hooks_read_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

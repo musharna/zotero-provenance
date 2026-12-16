@@ -960,12 +960,6 @@ def test_setup_writes_an_explicit_secrets_file_the_hooks_can_load(
     assert (cfg.api_key, cfg.library_id, cfg.collection_key) == ("key-xyz", "42", "COLLKEY9")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="scripts/zotero_setup.py:162 --secrets-file defaults to the fixed path and "
-    "ignores ZOTERO_SECRETS_FILE, which hooks/lib.sh:12 reads; setup writes a file the "
-    "hooks never load",
-)
 def test_setup_honours_zotero_secrets_file(setup_module, monkeypatch, tmp_path):
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
