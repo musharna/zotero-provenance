@@ -11,10 +11,22 @@ into `FakeZotero`, an in-memory stand-in for the Web API; every page fetch goes
 through the real `build_fetch_client` (address guard included) with an injected
 resolver, so nothing touches the network or a real library.
 
-Tests marked `xfail(strict=True)` reproduce a defect that is still present. Each
-names the exception it fails on, so a test that starts failing for some OTHER
-reason is reported as a failure rather than quietly counted as the known bug,
-and a fix turns it into an XPASS that fails the run until the marker goes.
+Tests marked `xfail(strict=True)` reproduce a defect that is still present, and
+a fix turns each into an XPASS that fails the run until the marker goes. Each
+runs its positive control as a plain `assert` and expresses the defect through
+an exception NOTHING ELSE in the test can raise: `KnownDefect` (raised only by
+`defect_unless`) or, for the JSON-depth cases, the `RecursionError` the code
+under test leaks. A broken control raises `AssertionError`, which the marker
+does not expect, so it is reported as a failure instead of hiding inside the
+known bug.
+
+The JSON-depth cases run the decode on a thread with a FIXED stack. On 3.14
+the decoder's depth limit comes from the C stack, not a counter, so the same
+input raised `RecursionError` under an 8 MiB stack and decoded to a plain
+`ValueError` under an unlimited one -- CI's 3.14 job passed while 3.11 and 3.13
+failed. A fixed stack makes the input mean the same thing on every interpreter,
+and `test_the_deep_input_overflows_the_decoder_on_a_bounded_stack` holds that
+premise so a runtime that stops overflowing fails loudly instead of XPASSing.
 """
 
 from __future__ import annotations
@@ -22,8 +34,10 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import resource
 import subprocess
 import sys
+import threading
 import tracemalloc
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -55,10 +69,54 @@ TODAY = date(2026, 12, 15)
 NOW = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
 PUBLIC_IP = ipaddress.ip_address("93.184.216.34")
 
-# Far past any recursion limit CPython's json decoder enforces (it trips near
-# 1,000 levels on 3.11 and somewhat deeper on 3.13), so the same input fails
-# the same way on every supported interpreter.
-DEEP_JSON = "[" * 100_000
+# Far past the depth CPython's json decoder survives on an 8 MiB stack: about
+# 1,000 levels on 3.11, about 10,000 on 3.13, and under 100,000 on 3.14, where
+# the limit is the C stack itself. Measured on 3.14 at 64 MiB: 100,000 decodes,
+# 1,000,000 does not -- hence a million, with every decode on STACK_BYTES.
+DEEP_JSON = "[" * 1_000_000
+STACK_BYTES = 8 * 1024 * 1024
+
+
+class KnownDefect(Exception):
+    """The recorded bug is still present. Raised by `defect_unless` and nothing else.
+
+    Deliberately not an AssertionError: a strict xfail matching AssertionError
+    cannot tell its own positive control failing from the defect it tracks.
+    """
+
+
+def defect_unless(holds: bool, detail: str) -> None:
+    if not holds:
+        raise KnownDefect(detail)
+
+
+def _on_a_bounded_stack(fn):
+    """fn() on a thread with a STACK_BYTES stack; its result, or its exception re-raised."""
+    outcome: dict = {}
+
+    def run() -> None:
+        try:
+            outcome["value"] = fn()
+        except BaseException as e:  # carried to the caller, re-raised below
+            outcome["error"] = e
+
+    previous = threading.stack_size(STACK_BYTES)
+    try:
+        worker = threading.Thread(target=run)
+        worker.start()
+    finally:
+        threading.stack_size(previous)
+    worker.join()
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
+
+
+def _bounded_stack_rlimit() -> None:
+    """preexec_fn: give a child process's main thread the same fixed stack."""
+    _soft, hard = resource.getrlimit(resource.RLIMIT_STACK)
+    limit = STACK_BYTES if hard == resource.RLIM_INFINITY else min(STACK_BYTES, hard)
+    resource.setrlimit(resource.RLIMIT_STACK, (limit, hard))
 
 
 # --- an in-memory Zotero ------------------------------------------------------
@@ -415,6 +473,18 @@ def test_the_unit_digester_records_nothing_rather_than_a_prefix_past_its_cap():
 # --- deep nesting ------------------------------------------------------------------
 
 
+def test_the_deep_input_overflows_the_decoder_on_a_bounded_stack():
+    """The premise every JSON-depth xfail below rests on, held where it can fail.
+
+    If a runtime ever decodes DEEP_JSON without overflowing, those xfails would
+    XPASS for a reason that has nothing to do with the readers being fixed.
+    """
+    with pytest.raises(json.JSONDecodeError):
+        _on_a_bounded_stack(lambda: json.loads("[" * 10))
+    with pytest.raises(RecursionError):
+        _on_a_bounded_stack(lambda: json.loads(DEEP_JSON))
+
+
 def _nested_list(levels: int, url: str) -> str:
     """A bullet outline `levels` deep whose innermost item cites `url`."""
     lines = [f"{'  ' * i}- level {i}" for i in range(levels - 1)]
@@ -424,7 +494,7 @@ def _nested_list(levels: int, url: str) -> str:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="a markdown list nested 10 deep halts markdown-it's block parse (maxNesting=20), "
     "dropping that URL and every citation after it in the message",
 )
@@ -443,7 +513,8 @@ def test_a_deeply_nested_outline_does_not_drop_the_citations_after_it():
     # Positive control: nine levels is parsed whole.
     assert extract_urls(message(9)) == [before, deep, after]
     # One level more, and the outline and everything after it vanish.
-    assert extract_urls(message(10)) == [before, deep, after]
+    found = extract_urls(message(10))
+    defect_unless(found == [before, deep, after], f"10 levels extracted only {found}")
 
 
 def _health_lines(*middle: str) -> list[str]:
@@ -467,12 +538,12 @@ def test_one_deeply_nested_log_line_does_not_blind_the_health_check():
     # Positive control: both refusals are reported around an ordinary bad line.
     assert len(baseline) == 1
     assert baseline[0].startswith("2 refusal(s) recorded in the last 24 hours")
-    assert _evaluate(_health_lines(DEEP_JSON)) == baseline
+    assert _on_a_bounded_stack(lambda: _evaluate(_health_lines(DEEP_JSON))) == baseline
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="the health CLI exits 3 with a RecursionError traceback, reporting nothing, "
     "when capture.log holds one deeply nested line",
 )
@@ -486,14 +557,24 @@ def test_the_health_cli_reports_refusals_around_a_deeply_nested_line(tmp_path):
         recent = (datetime.now().astimezone() - timedelta(minutes=5)).isoformat()
         refusal = json.dumps({"ts": recent, "event": "stale-root-refused"})
         (state / "capture.log").write_text(f"{refusal}\n{middle}\n{refusal}\n")
-        return subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+        return subprocess.run(
+            cmd,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            preexec_fn=_bounded_stack_rlimit,
+        )
 
     control = run("not json at all")
     assert control.returncode == 0, control.stderr
     assert "2 refusal(s) recorded" in control.stdout
     deep = run(DEEP_JSON)
     reported = "2 refusal(s) recorded" in deep.stdout
-    assert (deep.returncode, reported) == (0, True), deep.stderr.splitlines()[-1:]
+    defect_unless(
+        (deep.returncode, reported) == (0, True),
+        f"exit {deep.returncode}: {deep.stderr.splitlines()[-1:]}",
+    )
 
 
 def _journal_line(event: str, op: str, **extra) -> str:
@@ -518,7 +599,8 @@ def test_a_deeply_nested_journal_line_does_not_hide_an_interrupted_run(tmp_path)
     assert [op["op_id"] for op in control] == ["open-op"]
 
     path.write_text(good + DEEP_JSON + "\n")
-    assert [op["op_id"] for op in opjournal.unfinished_operations(db)] == ["open-op"]
+    unfinished = _on_a_bounded_stack(lambda: opjournal.unfinished_operations(db))
+    assert [op["op_id"] for op in unfinished] == ["open-op"]
 
 
 @pytest.mark.xfail(
@@ -541,7 +623,9 @@ def test_deeply_nested_ghostcite_output_is_reported_unavailable():
     )
     assert (clean.unavailable, clean.checked, clean.findings) == ("", 1, [])
 
-    deep = run_ghostcite(["10.1234/abcd"], runner=lambda *a, **k: Proc(DEEP_JSON))
+    deep = _on_a_bounded_stack(
+        lambda: run_ghostcite(["10.1234/abcd"], runner=lambda *a, **k: Proc(DEEP_JSON))
+    )
     assert deep.unavailable != ""
     assert deep.findings == []
 
@@ -564,7 +648,8 @@ def test_a_deeply_nested_registry_resolves_to_unknown(tmp_path):
     assert resolve_pinned(own_root=None, registry_path=registry) == (root.resolve(), None)
 
     registry.write_text(DEEP_JSON)
-    assert resolve_pinned(own_root=None, registry_path=registry) == (None, None)
+    resolved = _on_a_bounded_stack(lambda: resolve_pinned(own_root=None, registry_path=registry))
+    assert resolved == (None, None)
 
 
 @pytest.mark.xfail(
@@ -587,9 +672,11 @@ def test_a_deeply_nested_manifest_is_unknown_and_capture_proceeds(tmp_path, tmp_
 
     manifest.write_text(DEEP_JSON)
     # Unreadable means UNKNOWN, which does not refuse: the message is captured.
-    second = _capture("See https://two.org/b today.", tmp_db, zot.client(), CountingFetcher())
+    second = _on_a_bounded_stack(
+        lambda: _capture("See https://two.org/b today.", tmp_db, zot.client(), CountingFetcher())
+    )
     assert (second.refused, second.urls_new) == (None, 1)
-    assert staleness.installed_version() == ""
+    assert _on_a_bounded_stack(staleness.installed_version) == ""
 
 
 # --- unbounded reads and superlinear work ---------------------------------------
@@ -633,7 +720,7 @@ _RESOLVER_CASES = {
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="the DOI/arXiv/PubMed/GitHub resolvers read the whole API response with client.get, "
     "uncapped, while the HTML path stops at MAX_BYTES",
 )
@@ -657,7 +744,7 @@ def test_identifier_resolvers_read_no_more_than_the_page_path_does(case):
     huge_api = CountingStream(head + b"a" * 8_000_000 + tail)
     client = _fetch_client({api_host: (ctype, huge_api)})
     title_fetcher.fetch_title(url, client=client)
-    assert huge_api.served <= ceiling
+    defect_unless(huge_api.served <= ceiling, f"pulled {huge_api.served} bytes > {ceiling}")
 
 
 class _OpenerWork:
@@ -690,7 +777,7 @@ class _OpenerWork:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="the title stop condition rb'<title[^>]*>.*?</title>' is quadratic in unclosed "
     "<title> openers, and one search runs past the 1 s budget, which is checked only "
     "between chunks",
@@ -711,7 +798,10 @@ def test_the_title_stop_condition_is_linear_in_the_bytes_received(monkeypatch):
     assert title_fetcher.fetch_title("https://hostile.org/a", client=client) == (
         "https://hostile.org/a"
     )
-    assert counter.work <= 8 * len(hostile)
+    defect_unless(
+        counter.work <= 8 * len(hostile),
+        f"{counter.work} byte visits for {len(hostile)} bytes received",
+    )
 
 
 def _difflib_line_events(fn):
@@ -749,7 +839,7 @@ def _two_identical_reads(body: bytes) -> tuple[snapshot.PageRead, int]:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="stable_digest aligns units with difflib.SequenceMatcher(autojunk=False), which is "
     "quadratic when a document repeats one unit, e.g. a zero-filled file up to the 32 MiB cap",
 )
@@ -764,7 +854,7 @@ def test_stable_digest_work_grows_linearly_with_a_repetitive_document():
     assert n_uniform == size // snapshot.CHUNK_MAX
     work, stable = _difflib_line_events(lambda: snapshot.stable_digest(uniform, uniform))
     assert stable.covers_bytes == size
-    assert work <= 50 * n_uniform
+    defect_unless(work <= 50 * n_uniform, f"{work} difflib line events for {n_uniform} units")
 
 
 def _peak_bytes(fn) -> tuple[int, object]:
@@ -779,7 +869,7 @@ def _peak_bytes(fn) -> tuple[int, object]:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="opjournal.read_events loads the whole operations journal (read_text, splitlines, "
     "every event) on each health check; memory grows with the journal's age",
 )
@@ -817,4 +907,4 @@ def test_reading_a_long_journal_for_interrupted_runs_takes_bounded_memory(tmp_pa
 
     peak, unfinished = _peak_bytes(lambda: opjournal.unfinished_operations(db))
     assert [(op["op_id"], op["steps"]) for op in unfinished] == [("op1234", 4)]
-    assert peak <= bound
+    defect_unless(peak <= bound, f"peak {peak} bytes > {bound}")
