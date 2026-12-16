@@ -229,31 +229,41 @@ def test_an_index_recreated_inside_one_process_is_opened_with_its_schema(
 
 
 class _InterleavedConnection:
-    """A real connection that lets another session commit at one chosen point.
+    """A real connection that lets another session try to commit at one point.
 
     Simulates the interleaving two hook workers produce when one Zotero outage
-    fails the same recurring URL for both: B's enqueue commits between A's
-    existence check and A's INSERT.
+    fails the same recurring URL for both: B's enqueue arrives between A's
+    existence check and A's INSERT. B does not wait (timeout=0): if A holds the
+    write lock there, B records that it was shut out and enqueues for real once
+    A is done, which is what B's busy timeout does in production.
     """
 
-    def __init__(self, conn: sqlite3.Connection, db: Path, url: str, fired: list[bool]):
+    def __init__(self, conn: sqlite3.Connection, db: Path, url: str, state: dict):
         self._conn = conn
         self._db = db
         self._url = url
-        self._fired = fired
+        self._state = state
 
     def execute(self, sql, *params):
         cursor = self._conn.execute(sql, *params)
-        if not self._fired[0] and sql.startswith("SELECT attempts FROM retry_queue"):
-            self._fired[0] = True
-            with sqlite3.connect(self._db) as other:
-                other.execute(
-                    "INSERT INTO retry_queue (url_canonical, project, context, seen_date,"
-                    " first_failed, last_failed, attempts, last_error)"
-                    " VALUES (?, 'other-session', NULL, '2026-05-05',"
-                    " '2026-05-05T09:00:00+00:00', '2026-05-05T09:00:00+00:00', 1, 'outage')",
-                    (self._url,),
-                )
+        if not self._state["fired"] and sql.startswith("SELECT attempts FROM retry_queue"):
+            self._state["fired"] = True
+            other = sqlite3.connect(self._db, timeout=0)
+            try:
+                with other:
+                    other.execute(
+                        "INSERT INTO retry_queue (url_canonical, project, context, seen_date,"
+                        " first_failed, last_failed, attempts, last_error)"
+                        " VALUES (?, 'other-session', NULL, '2026-05-05',"
+                        " '2026-05-05T09:00:00+00:00', '2026-05-05T09:00:00+00:00', 1, 'outage')",
+                        (self._url,),
+                    )
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc):
+                    raise
+                self._state["shut_out"] = True
+            finally:
+                other.close()
         return cursor
 
     def __getattr__(self, name):
@@ -290,23 +300,18 @@ def _capture(db: Path, zotero: MagicMock):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=sqlite3.IntegrityError,
-    reason="enqueue_retry checks-then-INSERTs on an autocommit connection; a "
-    "concurrent enqueue of the same URL raises IntegrityError out of capture_message",
-)
 def test_two_sessions_queueing_one_url_count_an_attempt_and_finish_the_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`enqueue_retry` promises a re-queue "updates it in place and counts an attempt".
 
-    It reads `SELECT attempts` and then INSERTs, with nothing holding the two
-    together. When another session queues the same URL in between, the INSERT
-    hits the PRIMARY KEY, and because that happens inside capture's
-    `except ZoteroError` handler the IntegrityError escapes `capture_message`:
-    the URL's own failure is not recorded and every later URL in the message
-    (URL_B here) is never captured.
+    It used to read `SELECT attempts` and then INSERT, with nothing holding the
+    two together. When another session queued the same URL in between, the
+    INSERT hit the PRIMARY KEY, and because that happens inside capture's
+    `except ZoteroError` handler the IntegrityError escaped `capture_message`:
+    the URL's own failure was not recorded and every later URL in the message
+    (URL_B here) was never captured. The read and the write now share one
+    write transaction, so the other session is shut out until A commits.
     """
     # Positive control: the same message, no concurrent writer.
     calm = tmp_path / "calm.db"
@@ -320,19 +325,32 @@ def test_two_sessions_queueing_one_url_count_an_attempt_and_finish_the_message(
 
     raced = tmp_path / "raced.db"
     _recurring_index(raced)
-    fired = [False]
+    state = {"fired": False, "shut_out": False}
     real_connect = sqlite_cache._connect
     monkeypatch.setattr(
         sqlite_cache,
         "_connect",
-        lambda path: _InterleavedConnection(real_connect(path), raced, URL_A, fired),
+        lambda path: _InterleavedConnection(real_connect(path), raced, URL_A, state),
     )
 
     result = _capture(raced, _zotero_failing_on_a())
+    monkeypatch.setattr(sqlite_cache, "_connect", real_connect)
 
-    assert fired[0], "the interleaving under test never happened"
+    assert state["fired"], "the interleaving under test never happened"
+    assert state["shut_out"], "the other session wrote between A's read and A's write"
+    # The other session's enqueue, once A has released the lock.
+    assert enqueue_retry(
+        raced,
+        url_canonical=URL_A,
+        project="other-session",
+        context=None,
+        seen_date="2026-05-05",
+        error="outage",
+        now="2026-05-05T09:00:00+00:00",
+    )
     assert [(e.url, e.code) for e in result.errors] == [(URL_A, "zotero_error")]
     assert result.urls_new == 1
+    assert lookup_url(raced, URL_B)["zotero_key"] == "KEYBBBBB"
     assert [(e["url_canonical"], e["attempts"]) for e in retry_queue_entries(raced)] == [(URL_A, 2)]
 
 
