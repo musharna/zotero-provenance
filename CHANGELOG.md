@@ -162,10 +162,14 @@ end to end with only the Zotero client faked.
   index, where a row with a hash is never hashed again. A negative cap hashed all
   but the last N bytes of the first chunk and recorded a negative span. The CLI
   now refuses any cap below 1, on `--verify` too.
-- **`--sleep -1`, `nan` or `inf` crashed the run at its first corroborated 404.**
-  The pacer read them as "no delay"; the 404 probe's `time.sleep` raised, and the
-  loop died with every later row unread and the report unprinted. Refused at parse
-  time now; `--sleep 0` is unchanged.
+- **`--sleep -1`, `nan`, `inf` or `1e20` crashed the run at its first corroborated
+  404.** The pacer read the first three as "no delay"; the 404 probe's
+  `time.sleep` raised, and the loop died with every later row unread and the
+  report unprinted. `time.sleep` also overflows on a finite delay past ~9.2e9 s,
+  and the pacer overflowed on less than that under a host's backoff, leaving that
+  row unread while the run reported success. Any delay outside 0 to
+  `threading.TIMEOUT_MAX` minus the largest backoff (about 292 years) is refused
+  at parse time now; every delay that could ever be kept is still accepted.
 - **The request after a 404 probe went out with no gap.** The probe slept before
   it was sent, but the engine's pacer never saw it, so the next row on that host
   went out as soon as the probe returned. Every request the CLI sends now goes

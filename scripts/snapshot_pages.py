@@ -21,8 +21,8 @@ finding at the moment it was made.
 from __future__ import annotations
 
 import argparse
-import math
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,6 +35,7 @@ from zotero_capture.snapshot import (  # noqa: E402
     format_snapshot_report,
     format_verify_report,
     HASH_MAX_BYTES,
+    MAX_PENALTY_S,
     _HostPacer,
     hash_page,
     page_is_visible,
@@ -51,6 +52,12 @@ ZOTERO_TIMEOUT_S = 30.0
 # wait between unrelated sites for nothing while still letting a burst of pages
 # from one small site go out back to back.
 DEFAULT_SLEEP_S = 2.0
+# The longest `--sleep` a run can keep. `time.sleep` converts its argument to
+# nanoseconds and overflows past ~9.2e9 s -- a FINITE value, so `isfinite` was
+# not the test -- and the pacer sleeps up to this plus the largest penalty a
+# host can ask for. `threading.TIMEOUT_MAX` is the bound the platform publishes
+# for that same conversion.
+MAX_SLEEP_S = threading.TIMEOUT_MAX - MAX_PENALTY_S
 
 
 def main() -> int:
@@ -121,11 +128,14 @@ def main() -> int:
     if args.max_bytes < 1:
         p.error("--max-bytes must be >= 1")
 
-    # `time.sleep` refuses a negative or NaN delay and overflows on an infinite
-    # one, and the probe below is the first thing to call it -- at the first
-    # corroborated 404, hours into a run, taking the unprinted report with it.
-    if not math.isfinite(args.sleep) or args.sleep < 0:
-        p.error("--sleep must be a finite number of seconds >= 0")
+    # `time.sleep` refuses a negative or NaN delay and overflows on any delay
+    # it cannot convert to nanoseconds, infinite or merely huge. The probe below
+    # is the first thing to call it -- at the first corroborated 404, hours into
+    # a run, taking the unprinted report with it -- and the pacer, under a
+    # host's backoff, overflows on less than the probe does. Written so NaN
+    # fails it: every comparison with NaN is false.
+    if not 0 <= args.sleep <= MAX_SLEEP_S:
+        p.error(f"--sleep must be between 0 and {MAX_SLEEP_S:.0f} seconds")
 
     # The engine refuses a filter that names no host, as a ValueError after
     # both clients are built. Asked of the engine's own rule, not a copy of it.

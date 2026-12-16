@@ -22,6 +22,7 @@ import math
 import random
 import runpy
 import sys
+import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -30,6 +31,7 @@ import pytest
 
 import snapshot_pages
 from zotero_capture import title_fetcher
+from zotero_capture.snapshot import MAX_PENALTY_S
 from zotero_capture.sqlite_cache import init_db, insert_url, row_for_url, set_content_hash
 
 CLI = Path(snapshot_pages.__file__)
@@ -69,8 +71,13 @@ class FakeTime:
         # hide the crash the arguments are checked for.
         if math.isnan(seconds) or seconds < 0:
             raise ValueError(f"sleep length must be non-negative, got {seconds}")
-        if math.isinf(seconds):
-            raise OverflowError("sleep length is too large")
+        # Not `isinf`: a FINITE delay past ~9.2e9 s overflows the conversion to
+        # nanoseconds too, and a fake that knew only `inf` hid exactly that.
+        # An unlocked lock's `acquire(timeout=)` runs the same C conversion,
+        # bounded by `threading.TIMEOUT_MAX`, and returns at once.
+        unlocked = threading.Lock()
+        unlocked.acquire(timeout=seconds)
+        unlocked.release()
         self.slept.append(seconds)
         self.now += seconds
 
@@ -97,6 +104,10 @@ class Site:
         status, body = self.pages.get(url, (404, b"not here"))
         if 300 <= status < 400:
             return httpx.Response(status, headers={"location": body.decode("ascii")})
+        if status == 429:
+            # The longest backoff the engine will honour, so the pacer's wait
+            # is the base delay plus everything it can add to it.
+            return httpx.Response(status, headers={"retry-after": str(int(MAX_PENALTY_S))})
         return httpx.Response(status, content=body, headers={"content-type": "text/plain"})
 
 
@@ -265,17 +276,32 @@ def test_the_smallest_real_cap_is_still_honoured(cli) -> None:
 # --- --sleep: a delay the clock cannot keep -----------------------------------
 
 
-@pytest.mark.parametrize("delay", ["-1", "-0.5", "nan", "inf", "-inf", "1e400"])
+# The largest base delay the run can keep: the pacer sleeps up to this plus the
+# largest penalty a host can ask for, and `time.sleep` cannot convert more than
+# `threading.TIMEOUT_MAX`.
+LONGEST_SLEEP_S = threading.TIMEOUT_MAX - MAX_PENALTY_S
+
+
+@pytest.mark.parametrize(
+    "delay",
+    # "1e400" parses to inf, so it is the inf case again; "1e20" and "9.3e9"
+    # are the FINITE floats `time.sleep` cannot convert, which `isfinite` let
+    # through (PR #96 review).
+    ["-1", "-0.5", "nan", "inf", "-inf", "1e400", "1e20", "9.3e9"],
+)
 def test_an_unkeepable_delay_is_refused_before_the_run_starts(cli, capsys, delay) -> None:
     """`--sleep -1` parsed, the engine's pacer quietly treated it as "no delay",
     and the run went ahead -- until the first 404 under a parent, where the
     corroboration probe called `time.sleep(-1)` and the ValueError escaped the
     loop. Every row already read was written; the report of them never
     printed; every row after it was abandoned. `nan` did the same, and `inf`
-    raised OverflowError there instead.
+    raised OverflowError there instead -- as does any finite delay too long to
+    convert to nanoseconds, which the first fix (`math.isfinite`) still let in.
 
     Seen failing on the unfixed CLI: ValueError ("sleep length must be
-    non-negative") out of `main()` after its first request, for -1.
+    non-negative") out of `main()` after its first request, for -1; and on the
+    `isfinite` fix, OverflowError ("timestamp out of range for C PyTime_t")
+    after its first request, for 1e20 and 9.3e9.
 
     Real `time.sleep` on purpose: the crash is a property of the real call.
     """
@@ -301,6 +327,46 @@ def test_a_zero_delay_still_runs_the_whole_batch(cli) -> None:
 
     assert cli.row(dead)["last_outcome"] == "gone"
     assert cli.zotero.stamps == [("K1", hashlib.sha256(b"page").hexdigest(), alive)]
+
+
+def test_the_longest_keepable_delay_is_kept_even_under_the_largest_penalty(cli) -> None:
+    """Positive control at the bound: the largest accepted `--sleep`, on a host
+    that has asked for the largest backoff, is a wait `time.sleep` can make.
+    The fake clock converts each delay the way the real call does, so a bound
+    one penalty too generous fails here with OverflowError."""
+    clock = cli.fake_time()
+    refused, after = "https://h.test/a", "https://h.test/b"
+    cli.seed(refused, after)
+    cli.serve({refused: (429, b""), after: (200, b"page")})
+
+    assert cli("--sleep", repr(LONGEST_SLEEP_S)) == 0
+
+    assert [u for _, u in cli.site.requests] == [refused, after]
+    assert max(clock.slept) == LONGEST_SLEEP_S + MAX_PENALTY_S == threading.TIMEOUT_MAX
+    assert cli.row(refused)["last_outcome"] == "rate_limited"
+    assert cli.zotero.stamps == [("K1", hashlib.sha256(b"page").hexdigest(), after)]
+
+
+def test_a_delay_past_the_longest_keepable_one_is_refused(cli, capsys) -> None:
+    """The other side of the bound, one second past it. Below the conversion
+    limit on its own, so `isfinite` and the probe's own sleep both accepted it;
+    the pacer then overflowed on the first host that asked for a backoff.
+
+    Seen failing on the `isfinite` fix: it ran and exited 0, but the second
+    request's wait (bound + 1 + 120 s) raised OverflowError in the pacer, which
+    the engine logged as "bug while reading", so that row went unread and
+    unstamped while the run reported success.
+    """
+    cli.fake_time()
+    refused, after = "https://h.test/a", "https://h.test/b"
+    cli.seed(refused, after)
+    cli.serve({refused: (429, b""), after: (200, b"page")})
+
+    code = cli("--sleep", repr(LONGEST_SLEEP_S + 1))
+
+    assert cli.site.requests == [], f"ran {cli.site.requests} before failing"
+    assert code == 2
+    assert "--sleep" in capsys.readouterr().err
 
 
 # --- the corroboration probe is a request too ---------------------------------
