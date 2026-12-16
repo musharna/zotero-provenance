@@ -235,6 +235,28 @@ All five reproduced on 0.66.0 before anything was changed.
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
 
+### `corroborate_github` could lose a run to one row, and overwrite a newer outcome
+
+All five reproduced on 0.66.0 before anything was changed.
+
+- **One request that could not be made aborted the whole run.** A timeout, a
+  refused connection or an unresolvable `api.github.com` on any one repo raised
+  out of the loop: no summary, and under `--apply` not one of the rows GitHub
+  HAD confirmed was downgraded, because the writes come after the loop. That
+  row is now reported `could not ask` and left unchanged; the rest proceed.
+- **`--apply` wrote blind over a row that changed during the run.** Rows are
+  read once and every repo is then asked `--sleep` apart; a snapshot recording
+  `ok` for the same URL meanwhile was overwritten with `not_visible`, which is
+  not a downgrade of `gone`, and a re-recorded `final_url` was replaced by the
+  stale one. The write is now one compare-and-set; a changed row is refused,
+  journalled and counted.
+- **One unparseable row (`https://[::1`) stopped every row being asked.**
+  It names no repository and is now skipped.
+- **`--sleep -1`, `nan` or `inf` crashed after the first API call.** They are
+  now refused by argument parsing (exit 2) before the token is read.
+- **The journal did not record the attempt time a downgrade overwrites.** Each
+  step's `before` now carries `last_attempt_at`.
+
 ### `drain_queue` reported sources as recovered that nothing had written
 
 Each reproduced on 0.66.0 with the Zotero client mocked, before anything was
