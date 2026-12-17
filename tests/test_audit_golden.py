@@ -356,6 +356,11 @@ def test_drain_report_golden_applied(tmp_path):
 
     def replay(entry):
         failing = entry["url_canonical"] == "https://bad.example/b"
+        if not failing:
+            # A replay that succeeds indexes the item it wrote. drain() checks
+            # the index, not just the absence of an error, before it calls a
+            # URL recovered.
+            insert_url(db, entry["url_canonical"], "OKAY2345", date(2026, 12, 1))
         return SimpleNamespace(
             errors=[SimpleNamespace(url=entry["url_canonical"])] if failing else [],
             urls_deferred=[],
