@@ -68,7 +68,7 @@ logger = logging.getLogger(__name__)
 # docstring's business, above; repeating it here would be one more second copy.
 OWN_ROOT = Path(__file__).resolve().parent.parent.parent
 
-_VERSION_RE = re.compile(r"^\d+(?:\.\d+)*$")
+_VERSION_RE = re.compile(r"^\d+(?:\.\d+)*\Z")
 
 
 def _parts(version: str) -> tuple[str, ...] | None:

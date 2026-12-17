@@ -46,7 +46,7 @@ logger = logging.getLogger(__name__)
 # fragment, a query, or a trailing `.git@sha` must not be swallowed into the
 # name and then queried as if it were one.
 _NAME = r"[A-Za-z0-9_.-]+"
-_SLUG_RE = re.compile(rf"^/({_NAME})/({_NAME})/?$")
+_SLUG_RE = re.compile(rf"^/({_NAME})/({_NAME})/?\Z")
 
 VISIBLE = "visible"  # exists; we could not see it anonymously
 UNKNOWN = "unknown"  # this token cannot see it either, or we could not ask

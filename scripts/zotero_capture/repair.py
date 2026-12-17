@@ -97,11 +97,30 @@ def correct_url(url: str) -> str:
     leaves a trailing slash, and a row that is not in canonical form never
     matches a future lookup — the repair would leave behind a second permanent
     near-duplicate instead of removing one.
+
+    And the whole sequence repeats until nothing changes, because each strip can
+    uncover work for one that already ran. "…)**|" from an unpadded table cell
+    still ended in "|" when the emphasis rule looked at it, so a single pass
+    stopped at "…)**", which then read as a wildcard and was skipped for good.
+    With a colour reset in place of the pipe it was worse: retire, told there
+    was nothing to recover, filed the row as HARD junk and trashed it. Repeating
+    is also what makes a second run of the pass a no-op: the result is a fixed
+    point.
     """
+    out = url
+    while True:
+        stripped = _strip_markup_once(out)
+        if stripped == out:
+            return out
+        out = canonicalize(stripped)
+
+
+def _strip_markup_once(url: str) -> str:
+    """One pass of the three strips, in the order correct_url() explains."""
     out = _cut_at_illegal_tail(EMPHASIS_RUN_RE.sub("", url))
     while out.endswith(")") and out.count("(") < out.count(")"):
         out = out[:-1]
-    return canonicalize(out) if out != url else url
+    return out
 
 
 def _cut_at_illegal_tail(url: str) -> str:
@@ -123,7 +142,14 @@ def _cut_at_illegal_tail(url: str) -> str:
     url = strip_ansi(url)
     if _TEMPLATE_RE.search(url):
         return url
-    return strip_illegal_tail(url)
+    cut = strip_illegal_tail(url)
+    # "]" is illegal everywhere but one place: closing an IPv6 literal. An
+    # authority-only address ends in it, and cutting it there stored the
+    # "https://[::1" truncation #53 was about. Kept only when the address with
+    # it is one capture would store, so a stray "]" after a path still goes.
+    if url[len(cut) : len(cut) + 1] == "]" and is_storable_url(cut + "]"):
+        return cut + "]"
+    return cut
 
 
 def repaired_url(url: str) -> str:
@@ -165,8 +191,12 @@ def _is_not_a_url(url: str) -> bool:
     tokenizer and the address in front of it is real. _cut_at_illegal_tail now
     draws the line properly — it recovers a trailing tail and refuses one that
     has URL text after it, which is what actually distinguishes the two.
+
+    The question is asked of the CORRECTED string, not of the stored one with
+    only a final bold run removed: in "…/p**|" the run is not final until the
+    pipe is cut, and judging it before that called a bold link a wildcard.
     """
-    return "*" in EMPHASIS_RUN_RE.sub("", url)
+    return "*" in correct_url(url)
 
 
 def plan_repair(rows: list[dict]) -> list[RepairStep]:
@@ -176,6 +206,12 @@ def plan_repair(rows: list[dict]) -> list[RepairStep]:
     for row in rows:
         url = row["url_canonical"]
         key = row["zotero_key"]
+        # The column is `TEXT PRIMARY KEY` without NOT NULL, and SQLite lets a
+        # non-integer primary key hold NULL and a BLOB keep its type. Either one
+        # raised out of the string tests below and cost the plan for every row.
+        if not isinstance(url, str):
+            steps.append(RepairStep(url, key, "skip", reason="no text URL stored"))
+            continue
         if _is_not_a_url(url):
             steps.append(RepairStep(url, key, "skip", reason="not a URL (regex or wildcard)"))
             continue
@@ -186,6 +222,11 @@ def plan_repair(rows: list[dict]) -> list[RepairStep]:
             steps.append(RepairStep(url, key, "skip", corrected, "claim never completed"))
             continue
         action: Action = "merge" if corrected in known else "rewrite"
+        # A rewrite TAKES the corrected URL, the index's primary key. A second
+        # damaged copy of the same address is then a duplicate of the first, and
+        # planning it as a rewrite too moved its Zotero item before the index
+        # UPDATE hit the key -- a failure that left the two stores disagreeing.
+        known.add(corrected)
         steps.append(RepairStep(url, key, action, corrected))
     return steps
 
@@ -206,17 +247,15 @@ def apply_repair(
     sits in the retire journal, but an overwritten URL was recorded nowhere at
     all — it existed only in this plan, in memory, and on stdout.
     """
-    owned = journal is None
-    journal = journal or OperationJournal(db_path, "repair")
-    if owned:
-        journal.__enter__()
-    try:
+    if journal is not None:
         return _apply_repair(
             steps, db_path=db_path, zotero=zotero, connect=connect, journal=journal
         )
-    finally:
-        if owned:
-            journal.__exit__(None, None, None)
+    # A `with`, not __enter__ and a `finally: __exit__(None, None, None)`: that
+    # wrote a clean end record for a run a KeyboardInterrupt or SystemExit had
+    # ended, and the journal exists to tell those two apart.
+    with OperationJournal(db_path, "repair") as owned:
+        return _apply_repair(steps, db_path=db_path, zotero=zotero, connect=connect, journal=owned)
 
 
 def _apply_repair(
