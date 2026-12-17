@@ -5,7 +5,9 @@ against an independent oracle over a few hundred deterministic, seeded cases
 drawn from the inputs that have broken this module: backticks, line endings,
 markdown punctuation and bare URLs in titles; missing urls and titles; seen
 dates before the window, on its edge and after the run; malformed seen tags.
-A failing case names its seed, so it can be replayed exactly.
+A failing case names its seed, so it can be replayed exactly. The seeds run
+inside one test per property, not as parametrized ids: the README states the
+suite's test count, and 400 ids per property would be most of it.
 """
 
 from __future__ import annotations
@@ -14,7 +16,6 @@ import random
 import re
 from datetime import date, timedelta
 
-import pytest
 from markdown_it import MarkdownIt
 
 from zotero_capture.delta import (
@@ -96,6 +97,7 @@ NOISE_TAGS = [
     "Seen:2026-05-05",
     "seen: 2026-05-05",
     "seen:2026-05-05 ",
+    "seen:2026-05-05\n",
     " seen:2026-05-05",
     "seen:2026-05-05T00:00",
     "seen:20260505",
@@ -148,8 +150,7 @@ def _code_contents(markdown: str) -> list[str]:
 # --- seen_dates ---
 
 
-@pytest.mark.parametrize("seed", SEEDS)
-def test_seen_dates_are_exactly_the_well_formed_seen_tags_sorted(seed):
+def _seen_dates_are_exactly_the_well_formed_seen_tags_sorted(seed: int) -> None:
     items, truths = _items(seed)
     for item, truth in zip(items, truths):
         assert seen_dates(item) == sorted(truth), seed
@@ -158,8 +159,7 @@ def test_seen_dates_are_exactly_the_well_formed_seen_tags_sorted(seed):
 # --- bucket_items ---
 
 
-@pytest.mark.parametrize("seed", SEEDS)
-def test_buckets_partition_the_items_the_way_the_command_documents(seed):
+def _buckets_partition_the_items_the_way_the_command_documents(seed: int) -> None:
     items, truths = _items(seed)
     buckets = bucket_items(items, run_started=RUN)
     assert tuple(buckets) == BUCKET_KEYS
@@ -178,8 +178,7 @@ def test_buckets_partition_the_items_the_way_the_command_documents(seed):
 # --- emit_markdown ---
 
 
-@pytest.mark.parametrize("seed", SEEDS)
-def test_a_report_never_cites_and_lists_every_bucketed_item_once(seed):
+def _a_report_never_cites_and_lists_every_bucketed_item_once(seed: int) -> None:
     items, truths = _items(seed)
     since = random.Random(seed).choice([0, 1, 30, 90, 91, 365, 10**6])
     report = emit_markdown(items, run_started=RUN, context_name="lit-review", since_days=since)
@@ -216,8 +215,7 @@ def test_a_report_never_cites_and_lists_every_bucketed_item_once(seed):
             assert date.fromisoformat(found) <= RUN, (seed, line)
 
 
-@pytest.mark.parametrize("seed", SEEDS)
-def test_dropped_items_report_their_last_prior_sighting(seed):
+def _dropped_items_report_their_last_prior_sighting(seed: int) -> None:
     items, truths = _items(seed)
     report = emit_markdown(items, run_started=RUN, context_name="c", since_days=90)
     lines = iter(report.split("\n"))
@@ -236,8 +234,7 @@ def test_dropped_items_report_their_last_prior_sighting(seed):
 # --- _code_span ---
 
 
-@pytest.mark.parametrize("seed", SEEDS)
-def test_a_code_span_shows_exactly_its_text(seed):
+def _a_code_span_shows_exactly_its_text(seed: int) -> None:
     """The span renders as one literal whose content is the text, line endings
     shown as spaces — whatever backticks, spaces or markdown the text holds."""
     text = _text(random.Random(seed), max_pieces=12)
@@ -248,3 +245,31 @@ def test_a_code_span_shows_exactly_its_text(seed):
         seed,
         text,
     )
+
+
+# --- the tests: each runs every seed; a failure message names its seed ---
+
+
+def test_seen_dates_are_exactly_the_well_formed_seen_tags_sorted():
+    for seed in SEEDS:
+        _seen_dates_are_exactly_the_well_formed_seen_tags_sorted(seed)
+
+
+def test_buckets_partition_the_items_the_way_the_command_documents():
+    for seed in SEEDS:
+        _buckets_partition_the_items_the_way_the_command_documents(seed)
+
+
+def test_a_report_never_cites_and_lists_every_bucketed_item_once():
+    for seed in SEEDS:
+        _a_report_never_cites_and_lists_every_bucketed_item_once(seed)
+
+
+def test_dropped_items_report_their_last_prior_sighting():
+    for seed in SEEDS:
+        _dropped_items_report_their_last_prior_sighting(seed)
+
+
+def test_a_code_span_shows_exactly_its_text():
+    for seed in SEEDS:
+        _a_code_span_shows_exactly_its_text(seed)
