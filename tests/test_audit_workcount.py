@@ -9,10 +9,11 @@ fake resolver, so nothing reaches the network or a real library.
 Each test carries its own positive control: the cheap path is shown to do the
 work it exists to do, not merely to do little.
 
-Tests marked `xfail(strict=True)` reproduce a defect that is present today. They
-fail on the current code for the reason in their `reason=`; when the defect is
-fixed they will XPASS, strict mode turns that into a failure, and the marker must
-come off.
+Tests marked `xfail(strict=True, raises=KnownDefect)` reproduce a defect that is
+present today. Only the statement that shows the defect runs inside
+`known_defect()`, so a failing positive control is a real failure, not an XFAIL.
+When the defect is fixed the test XPASSes, strict mode turns that into a
+failure, and the marker must come off.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from conftest import KnownDefect, known_defect
 
 import zotero_capture.capture as capture_mod
 import zotero_capture.claims as claims_mod
@@ -457,16 +459,13 @@ def test_backfill_spends_one_get_and_one_fetch_per_unresolved_item_only(monkeypa
     assert sleeps == [0.25, 0.25]  # paced per item worked, never per item skipped
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="backfill/prune fetch one more collection page after --limit is already reached",
-)
 @pytest.mark.parametrize("which", ["backfill", "prune"])
 def test_a_limited_pass_does_not_fetch_a_page_it_will_not_read(monkeypatch, which):
-    """backfill.py:53-55 and prune.py:69-71 test the limit only when the NEXT
-    item arrives, and pulling that item from the generator is a fresh page GET
-    whenever the limit falls on a page boundary. `--limit 0` costs a page for
-    nothing at all."""
+    """The limit is met the moment the last wanted item is examined. Testing it
+    only when the NEXT item arrives pulled that item from the generator, which is
+    a fresh page GET whenever the limit falls on a page boundary, and `--limit 0`
+    cost a page for nothing. Written as a strict xfail on 0.66.0; fixed on master
+    by the backfill and prune correctness passes."""
     monkeypatch.setattr(backfill_mod.time, "sleep", lambda _s: None)
     server = FakeZotero()
     server.collection = _unresolved_collection(250)
@@ -483,7 +482,7 @@ def test_a_limited_pass_does_not_fetch_a_page_it_will_not_read(monkeypatch, whic
     # Positive control: a limit inside a page reads that page once and stops.
     assert run(50) == 50
     assert server.count("GET", "collection") == 1
-    # The defect: a limit equal to a page's worth needs exactly that page.
+    # A limit equal to a page's worth needs exactly that page, and none for zero.
     assert run(100) == 100
     assert server.count("GET", "collection") == 1
     assert run(0) == 0
@@ -516,8 +515,11 @@ def test_drain_replays_each_live_entry_once_and_abandoned_entries_never(tmp_db):
     replayed: list[str] = []
 
     def replay(entry):
+        # A clean replay is one that leaves a Zotero item indexed for the URL;
+        # drain checks the index, not merely the absence of an error.
         replayed.append(entry["url_canonical"])
-        return capture_mod.CaptureResult()
+        insert_url(tmp_db, entry["url_canonical"], "REPLAYED", first_seen=date(2026, 1, 1))
+        return capture_mod.CaptureResult(urls_seen=1, urls_new=1)
 
     assert drain(tmp_db, replay=replay, dry_run=True).would_retry == 2
     assert replayed == []  # a dry run replays nothing
@@ -650,6 +652,7 @@ def test_the_address_guard_resolves_once_per_hop():
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="the capture CLI builds a new HTTP client (connection pool) for every cited URL",
 )
 def test_one_capture_builds_one_fetch_client_for_all_its_urls(tmp_path, monkeypatch):
@@ -692,7 +695,8 @@ def test_one_capture_builds_one_fetch_client_for_all_its_urls(tmp_path, monkeypa
     # Positive control: the real pipeline ran -- three pages read, three items.
     assert len(pages) == 3
     assert server.count("POST") == 3
-    assert built == [1]
+    with known_defect():
+        assert built == [1]
 
 
 # --- snapshot / verify --------------------------------------------------------------
@@ -776,6 +780,7 @@ def _inner_loop_steps(fn) -> int:
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="stable_digest aligns chunk lists with autojunk=False: quadratic in repeated chunks",
 )
 def test_aligning_two_reads_costs_work_linear_in_their_chunks():
@@ -800,7 +805,9 @@ def test_aligning_two_reads_costs_work_linear_in_their_chunks():
 
     a, b = _read_of(repeated + b"nonce=1"), _read_of(repeated + b"nonce=2")
     assert len(a.units) > 300 and snap.stable_digest(a, b) is not None
-    assert _inner_loop_steps(lambda: snap.stable_digest(a, b)) <= 4 * len(a.units)
+    steps = _inner_loop_steps(lambda: snap.stable_digest(a, b))
+    with known_defect():
+        assert steps <= 4 * len(a.units)
 
 
 def _hashed_row(db: Path, url: str, digest: str) -> None:
@@ -893,6 +900,7 @@ def _pacer(base: float):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="at --sleep 0 the first request after a 429 is sent with no wait at all",
 )
 def test_a_host_that_asked_for_room_gets_it_on_the_very_next_request():
@@ -913,4 +921,5 @@ def test_a_host_that_asked_for_room_gets_it_on_the_very_next_request():
     pacer.wait("https://fixturehost.org/a")
     pacer.penalise("https://fixturehost.org/a", 30.0)
     pacer.wait("https://fixturehost.org/b")
-    assert slept == [30.0]
+    with known_defect():
+        assert slept == [30.0]
