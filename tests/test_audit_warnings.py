@@ -25,7 +25,10 @@ Zotero is never contacted: every client is a fake or an `httpx.MockTransport`,
 is given a resolver so no DNS lookup is made.
 
 Each xfail below is a bug that exists in the code today. Its reason names the
-file and line; the PR body lists the inputs and what a caller sees.
+file and line; the PR body lists the inputs and what a caller sees. Per
+test_xfail_discipline.py, each pins `raises=KnownDefect` and wraps only the
+assertion that reproduces the defect in `known_defect()`, so a positive control
+that breaks fails the run instead of being counted as the known bug.
 """
 
 from __future__ import annotations
@@ -48,7 +51,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from conftest import PLUGIN_ROOT, clean_env
+from conftest import PLUGIN_ROOT, KnownDefect, clean_env, known_defect
 
 FAKE_API = "http://zotero.invalid/api"
 NOT_A_DATABASE = b"this file is not an sqlite database, it is text " * 8
@@ -195,7 +198,7 @@ def test_the_detector_fails_when_the_code_under_test_loosens_the_filters() -> No
     assert _strict(keeps) == _Run(("raised", "DeprecationWarning: old"), 0, [])
 
 
-# --- regression: fixed on master by #75, kept so it stays fixed ---------------
+# --- regressions: leaks this file found that master has since fixed -----------
 
 
 def test_opening_a_corrupt_index_closes_the_connection(tmp_path: Path) -> None:
@@ -220,16 +223,12 @@ def test_opening_a_corrupt_index_closes_the_connection(tmp_path: Path) -> None:
     assert (run.unclosed, run.resource_warnings) == (0, [])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "health_ledger.py:89-95 _connect(create=True) never closes its connection "
-        "when executescript raises on a corrupt ledger: ResourceWarning"
-    ),
-)
 def test_recording_an_incident_in_a_corrupt_ledger_closes_the_connection(
     tmp_path: Path,
 ) -> None:
+    """health_ledger._connect(create=True) used to leave its connection open
+    when the schema script raised on a corrupt ledger. Seen failing here as a
+    strict xfail before master fixed it (close-on-failure after the open)."""
     from zotero_capture.health_ledger import open_incident, open_incidents
 
     def record(path: Path):
@@ -260,7 +259,7 @@ def test_recording_an_incident_in_a_corrupt_ledger_closes_the_connection(
     assert (run.unclosed, run.resource_warnings) == (0, [])
 
 
-# --- bugs: maintenance CLIs that never close what they open -------------------
+# --- maintenance CLIs: what they open, they close ------------------------------
 
 
 class _FakeZotero:
@@ -337,9 +336,10 @@ def _remaining(db: Path) -> list[str]:
         return [r[0] for r in conn.execute("SELECT url_canonical FROM url_index")]
 
 
-def test_apply_retire_with_a_closing_connect_leaks_nothing(tmp_path: Path, monkeypatch) -> None:
-    """Positive control for the xfail below: the library function is sound
-    when handed a `connect` that closes, which is what repair_urls.py passes."""
+def test_apply_retire_closes_the_connections_it_is_handed(tmp_path: Path, monkeypatch) -> None:
+    """`apply_retire` now owns the close: it wraps each connection `connect`
+    returns in `closing(...)`, so a caller hands it a bare one, as
+    retire_rows.py does."""
     from zotero_capture.retire import apply_retire, plan_retire
 
     db = _retire_index(tmp_path, monkeypatch)
@@ -350,7 +350,7 @@ def test_apply_retire_with_a_closing_connect_leaks_nothing(tmp_path: Path, monke
     def connect(path: Path):
         conn = sqlite3.connect(path, isolation_level=None)
         conn.row_factory = sqlite3.Row
-        return closing(conn)
+        return conn
 
     run = _strict(lambda: apply_retire(steps, db_path=db, zotero=zotero, connect=connect))
     assert run == _Run(("ok", {"trashed": 2, "row_only": 0, "failed": 0, "skipped": 0}), 0, [])
@@ -361,17 +361,13 @@ def test_apply_retire_with_a_closing_connect_leaks_nothing(tmp_path: Path, monke
     assert _remaining(db) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "retire_rows.py:140 passes a bare sqlite3 connect to apply_retire, whose "
-        "`with connect(db) as conn` (retire.py:250,290) commits but never closes: "
-        "two unclosed connections per retired row"
-    ),
-)
 def test_retire_rows_apply_closes_every_connection(
     tmp_path: Path, monkeypatch, capsys, _package_logger_restored
 ) -> None:
+    """`retire_rows --apply` used to leave two connections open per retired row
+    (a bare connection used as `with conn:` commits and never closes). Seen
+    failing here as a strict xfail (4 unclosed for 2 rows) before master fixed
+    it inside `apply_retire`."""
     import retire_rows
 
     db = _retire_index(tmp_path, monkeypatch)
@@ -391,7 +387,7 @@ def test_retire_rows_apply_closes_every_connection(
         ("KEY1AAAA", TEMPLATE_URLS[1]),
     ]
     assert _remaining(db) == []
-    # The defect: 2 rows x (journal read + compare-and-swap delete) = 4 leaks.
+    # 2 rows x (journal read + compare-and-swap delete): all 4 closed.
     assert (run.unclosed, run.resource_warnings) == (0, [])
 
 
@@ -407,6 +403,7 @@ def _seed_dois(state: Path) -> None:
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason=(
         "verify_dois.py:47 `with sqlite3.connect(db) as conn` commits but never "
         "closes: an unclosed connection (ResourceWarning) on every run, even --dry-run"
@@ -428,7 +425,8 @@ def test_verify_dois_dry_run_closes_its_connection(
     assert run.outcome == ("ok", 0)
     assert capsys.readouterr().out == "library rows : 2\nDOIs found   : 1\n"
     # The defect: the one connection it opens is never closed.
-    assert (run.unclosed, run.resource_warnings) == (0, [])
+    with known_defect():
+        assert (run.unclosed, run.resource_warnings) == (0, [])
 
 
 def _run_script(script: str, args: list[str], state: Path) -> subprocess.CompletedProcess:
@@ -470,6 +468,7 @@ def test_show_claims_runs_clean_under_dev_mode(tmp_path: Path) -> None:
 @pytest.mark.skipif(not WARNS_ON_LEAK, reason="sqlite3 warns on an unclosed connection from 3.13")
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason=(
         "verify_dois.py:47 (the real process): under -X dev it prints "
         "'ResourceWarning: unclosed database' on stderr"
@@ -481,9 +480,12 @@ def test_verify_dois_dry_run_prints_no_warning_in_a_real_process(tmp_path: Path)
 
     proc = _run_script("verify_dois.py", ["--dry-run"], state)
 
+    # Positive control: the count is right and the run succeeds.
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout == "library rows : 2\nDOIs found   : 1\n"
-    assert proc.stderr == ""
+    # The defect: "ResourceWarning: unclosed database in <sqlite3.Connection ...>".
+    with known_defect():
+        assert proc.stderr == ""
 
 
 # --- clean paths: these pass today and must keep passing ----------------------
