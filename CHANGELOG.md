@@ -509,6 +509,31 @@ unfixed module by a test before anything was changed.
 - **`--limit` past 2^63-1 raised `sqlite3.IntegrityError`** ("datatype
   mismatch"); it is now a `ValueError`, like a negative limit.
 
+### `snapshot_pages.py`: three arguments it could not honour, and a probe the pacer never saw
+
+All four reproduced on 0.66.0 before anything was changed, by driving `main()`
+end to end with only the Zotero client faked.
+
+- **`--max-bytes 0` stamped sha256("") onto every item as its provenance.** It
+  read nothing, called that a truncated hash, and wrote it to Zotero and the
+  index, where a row with a hash is never hashed again. A negative cap hashed all
+  but the last N bytes of the first chunk and recorded a negative span. The CLI
+  now refuses any cap below 1, on `--verify` too.
+- **`--sleep -1`, `nan`, `inf` or `1e20` crashed the run at its first corroborated
+  404.** The pacer read the first three as "no delay"; the 404 probe's
+  `time.sleep` raised, and the loop died with every later row unread and the
+  report unprinted. `time.sleep` also overflows on a finite delay past ~9.2e9 s,
+  and the pacer overflowed on less than that under a host's backoff, leaving that
+  row unread while the run reported success. Any delay outside 0 to
+  `threading.TIMEOUT_MAX` minus the largest backoff (about 292 years) is refused
+  at parse time now; every delay that could ever be kept is still accepted.
+- **The request after a 404 probe went out with no gap.** The probe slept before
+  it was sent, but the engine's pacer never saw it, so the next row on that host
+  went out as soon as the probe returned. Every request the CLI sends now goes
+  through one per-host pacer.
+- **`--only-host ""` (an unset `$HOST`) was a ValueError traceback**, raised after
+  both clients were built. It is now a usage error (exit 2) and sends nothing.
+
 ### `retire --apply` now removes and records only the row it planned
 
 The plan is a snapshot and the apply makes one Zotero round trip per step, so
