@@ -67,11 +67,15 @@ def configure_hook_logging(level: int = logging.WARNING, stream=None) -> logging
             return logger
     handler = logging.StreamHandler(stream if stream is not None else sys.stderr)
     handler.name = HOOK_HANDLER_NAME
+    # setLevel turns a level name ("INFO") into its number and refuses an unknown
+    # one, before anything is attached. Compare that number, not the argument: a
+    # name compared with the logger's int raised TypeError after addHandler, and
+    # left a handler behind that made every retry return early.
     handler.setLevel(level)
     handler.setFormatter(logging.Formatter(fmt="%(message)s"))
     logger.addHandler(handler)
-    if logger.level == logging.NOTSET or logger.level > level:
-        logger.setLevel(level)
+    if logger.level == logging.NOTSET or logger.level > handler.level:
+        logger.setLevel(handler.level)
     return logger
 
 
