@@ -5,9 +5,10 @@ Every Zotero call is a mock or points at a closed local port
 (`ZOTERO_API_BASE=http://127.0.0.1:9`), and every subprocess runs under
 `clean_env`, so nothing here can reach a real library.
 
-Tests marked `xfail(strict=True)` reproduce a bug found by this audit; each
-`raises=` names the exception the bug produces, so an xfail that starts failing
-for some other reason is reported as a failure, not absorbed.
+Tests marked `xfail(strict=True, raises=KnownDefect)` reproduce a bug found by
+this audit. Only the statement that shows the defect runs inside
+`known_defect(...)`, so a positive control that fails elsewhere in the body is
+reported as a failure, not absorbed as the known bug.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from conftest import PLUGIN_ROOT, clean_env
+from conftest import PLUGIN_ROOT, KnownDefect, clean_env, known_defect
 
 import zotero_capture.cli as cli
 from zotero_capture.health_ledger import open_incident
@@ -307,7 +308,7 @@ def test_capture_reads_stdin_only_when_asked_or_when_no_message(monkeypatch):
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="--triage '' (what /triage with no argument passes) runs a capture of stdin and exits 0",
 )
 def test_empty_triage_argument_is_not_a_capture(tmp_path):
@@ -325,13 +326,14 @@ def test_empty_triage_argument_is_not_a_capture(tmp_path):
 
     proc = _run([main, "--triage", ""], tmp_path, creds=True, stdin="nothing cited here")
     captures = [r for r in _log_records(tmp_path) if "urls_seen" in r]
-    assert captures == [], f"--triage '' ran a capture: {captures}"
+    with known_defect():
+        assert captures == [], f"--triage '' ran a capture: {captures}"
     assert proc.returncode != 0
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="a SIGTERM during --triage exits 0, so /triage reports a tag that was never added",
 )
 def test_triage_cut_off_by_sigterm_is_not_success(isolated, monkeypatch):
@@ -345,7 +347,8 @@ def test_triage_cut_off_by_sigterm_is_not_success(isolated, monkeypatch):
     zotero.add_tags.side_effect = cli.HookTerminated("terminated by signal 15")
     rc = cli.main(["--triage", "https://fixturehost.org/known"])
     assert _log_records(isolated)[-1]["event"] == "hook-terminated"
-    assert rc == 1, "the tag was never added, yet triage reported success"
+    with known_defect():
+        assert rc == 1, "the tag was never added, yet triage reported success"
 
 
 # ---------------------------------------------------------------------------
@@ -359,7 +362,7 @@ def _xfail_traceback(name: str, argv: list[str]):
     return pytest.param(
         name,
         argv,
-        marks=pytest.mark.xfail(strict=True, raises=AssertionError, reason=_TRACEBACK_REASON),
+        marks=pytest.mark.xfail(strict=True, raises=KnownDefect, reason=_TRACEBACK_REASON),
         id=name,
     )
 
@@ -391,7 +394,8 @@ def test_missing_config_is_a_message_and_exit_one(tmp_path, script, argv):
     proc = _run([path, *argv], tmp_path, creds=False)
     assert proc.returncode == 1
     assert MISSING_CONFIG in proc.stderr
-    assert "Traceback" not in proc.stderr, proc.stderr
+    with known_defect():
+        assert "Traceback" not in proc.stderr, proc.stderr
 
 
 # ---------------------------------------------------------------------------
@@ -445,7 +449,7 @@ def _run_verify_dois(monkeypatch, argv: list[str]) -> list[list[str]]:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="verify_dois.py --limit -1 is accepted and silently drops the last DOI",
 )
 def test_verify_dois_negative_limit_is_refused(isolated, monkeypatch, capsys):
@@ -468,7 +472,8 @@ def test_verify_dois_negative_limit_is_refused(isolated, monkeypatch, capsys):
         code = verify_dois.main()
     except SystemExit as e:
         code = e.code
-    assert sent == [], f"--limit -1 was accepted and checked {sent}"
+    with known_defect():
+        assert sent == [], f"--limit -1 was accepted and checked {sent}"
     assert code == 2
 
 
@@ -543,14 +548,14 @@ def test_source_delta_query_failure_is_exit_one_on_stderr(isolated, monkeypatch,
 
 @pytest.mark.xfail(
     strict=True,
-    raises=ValueError,
+    raises=KnownDefect,
     reason="source_delta.py --run-started with a non-ISO date crashes with a ValueError traceback",
 )
 def test_source_delta_bad_run_started_is_a_usage_error(isolated, monkeypatch, capsys):
     rc, _ = _source_delta(monkeypatch, ["lit", "--run-started", "2026-05-01"])
     assert rc == 0
     capsys.readouterr()
-    with pytest.raises(SystemExit) as exc:
+    with known_defect(ValueError), pytest.raises(SystemExit) as exc:
         _source_delta(monkeypatch, ["lit", "--run-started", "yesterday"])
     # Either spelling of a usage error is a fix: argparse's exit 2, or a
     # SystemExit message naming the flag as --since already does.
@@ -691,15 +696,21 @@ def test_health_help_describes_every_mode(tmp_path):
 
 def test_setup_without_a_key_on_a_pipe_exits_with_a_message(tmp_path):
     setup = str(SCRIPTS / "zotero_setup.py")
-    proc = _run([setup], tmp_path, creds=False, stdin="")
+    # The exact file zotero_setup.py would write: --secrets-file defaults to
+    # ZOTERO_SECRETS_FILE when set. Pinned inside tmp_path, because clean_env's
+    # own value sits in tmp_path's parent, which every test shares.
+    secrets = tmp_path / "secrets.env"
+    pin = {"ZOTERO_SECRETS_FILE": str(secrets)}
+    proc = _run([setup], tmp_path, creds=False, stdin="", extra_env=pin)
     assert proc.returncode == 1
     assert proc.stdout == ""
     assert proc.stderr == "No API key. Pass --api-key or set ZOTERO_API_KEY.\n"
-    assert not (tmp_path / "no-such-secrets.env").exists()
+    assert not secrets.exists()
     # An explicit empty key is refused the same way, not prompted for.
-    proc = _run([setup, "--api-key", ""], tmp_path, creds=False, stdin="")
+    proc = _run([setup, "--api-key", ""], tmp_path, creds=False, stdin="", extra_env=pin)
     assert proc.returncode == 1
     assert proc.stderr == "No API key. Pass --api-key or set ZOTERO_API_KEY.\n"
+    assert not secrets.exists()
     # Positive control: --help needs no key and documents the skip flag.
     helped = _run([setup, "--help"], tmp_path, creds=False)
     assert helped.returncode == 0
