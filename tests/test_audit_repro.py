@@ -395,23 +395,21 @@ def _run_and_die(db: Path, command: str, tz: str, state: Path) -> None:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "unfinished_operations sorts by the local-time ts STRING, so runs written "
-        "under different UTC offsets (DST, cron in UTC) come out in the wrong order"
-    ),
-)
 def test_unfinished_operations_are_newest_first_across_utc_offsets(tmp_path):
+    """Runs written under different UTC offsets (DST, cron in UTC) come out newest
+    first. Sorting on the local-time ts STRING put the run that started first at
+    the top."""
     db = tmp_path / "index.db"
     _run_and_die(db, "earlier-run", "AHEAD-14", tmp_path / "s1")
     _run_and_die(db, "later-run", "BEHIND+12", tmp_path / "s2")
     ops = unfinished_operations(db)
-    # Positive control: both interrupted runs are found, with their last step.
+    # Positive control: both interrupted runs are found, with their last step
+    # and the offset each was written under.
     assert sorted(o["command"] for o in ops) == ["earlier-run", "later-run"]
     assert {o["last_target"] for o in ops} == {"earlier-run-row", "later-run-row"}
-    assert ops[0]["started"].endswith("+1400") and ops[1]["started"].endswith("-1200")
-    # The defect: "newest first" put the run that started first at the top.
+    started = {o["command"]: o["started"] for o in ops}
+    assert started["earlier-run"].endswith("+1400") and started["later-run"].endswith("-1200")
+    # The run that started first is not at the top.
     assert [o["command"] for o in ops] == ["later-run", "earlier-run"], [
         (o["command"], o["started"]) for o in ops
     ]
@@ -434,7 +432,7 @@ def test_unfinished_operations_same_second_is_newest_first(tmp_path):
 
 
 def test_unfinished_operations_orders_by_time_within_one_offset(tmp_path):
-    """The ordering within one offset, so the xfail above stays narrow."""
+    """The ordering within one offset, beside the across-offsets case above."""
     db = tmp_path / "index.db"
     events = [
         {"op_id": "a", "command": "prune", "event": "start", "ts": "2026-12-15T09:00:00+0000"},
