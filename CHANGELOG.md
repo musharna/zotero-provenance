@@ -103,10 +103,12 @@ Read the index for *what changed*; read the entry for *why*.
 
 All four reproduced on 0.66.0 against a mocked Zotero before anything was changed.
 
-- **`--sleep -1`, `nan` or `inf` crashed after the first write.** The value went
-  straight to `time.sleep`, which raised only once the first item had been
+- **`--sleep -1`, `nan`, `inf` or `1e10` crashed after the first write.** The value
+  went straight to `time.sleep`, which raised only once the first item had been
   repaired (or, with `--prune`, trashed), so the run died with a traceback and no
-  report. `--sleep` must now be a finite number >= 0 and is checked at parse time.
+  report. `--sleep` is now checked at parse time: from 0 up to
+  `threading.TIMEOUT_MAX` (about 9.2e9 s on 64-bit platforms), since `time.sleep`
+  overflows on a finite delay past that, not only on `inf`.
 - **`--prune --host X` swept every host.** `prune` has no host filter, so the
   scope was dropped in silence on the one path that trashes items. The
   combination is now a usage error (exit 2).
