@@ -906,7 +906,7 @@ STALE_OK_INCIDENT = {
 
 def test_health_log_parser_answers_every_fuzzed_log():
     """`_each` promises that one corrupt line cannot blind the rest. Finite
-    fuzzed records (the infinite counter is its own xfail below) never raise
+    fuzzed records (the infinite counter has its own test below) never raise
     out of evaluate or incidents, and a valid record still counts after any
     amount of junk."""
     ok = json.dumps(STALE_OK) + "\n"
@@ -949,12 +949,6 @@ def test_health_log_parser_answers_every_fuzzed_log():
 
 
 @pytest.mark.parametrize("counter", ["Infinity", "-Infinity", "1e999"])
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="a capture.log counter that parses to inf raises OverflowError out of "
-    "health._wrote, which catches only TypeError/ValueError (health.py:145)",
-)
 def test_an_infinite_write_counter_is_unreadable_not_a_crash(counter):
     """`json.loads` accepts `Infinity` and `1e999` (the latter is RFC-valid
     JSON) as `float('inf')`, and `int(inf)` raises `OverflowError`. One such
@@ -967,8 +961,7 @@ def test_an_infinite_write_counter_is_unreadable_not_a_crash(counter):
     bad = json.dumps({**STALE_OK, "incident_id": "inf-1"}).replace(
         '"urls_new": 1', f'"urls_new": {counter}'
     )
-    with known_defect(OverflowError):
-        assert health.incidents([ok, bad], pinned_root=None)[0] == STALE_OK_INCIDENT
+    assert health.incidents([ok, bad], pinned_root=None)[0] == STALE_OK_INCIDENT
 
 
 def _health_check(state: Path) -> subprocess.CompletedProcess:
@@ -981,12 +974,6 @@ def _health_check(state: Path) -> subprocess.CompletedProcess:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="the SessionStart health check exits 1 with a traceback on a capture.log line "
-    "whose counter is 1e999 (health.py:145, reached unguarded from health_cli._migrate_legacy)",
-)
 def test_the_health_check_process_survives_an_infinite_counter(tmp_path: Path):
     """Real process, real log file. `_migrate_legacy` replays the whole log on
     every start and catches only OSError, so the OverflowError leaves the
@@ -1010,8 +997,7 @@ def test_the_health_check_process_survives_an_infinite_counter(tmp_path: Path):
     )
     (bad_state / "capture.log").write_text(ok + bad + "\n")
     run = _health_check(bad_state)
-    with known_defect():
-        assert run.returncode == 0, run.stderr[-300:]
+    assert run.returncode == 0, run.stderr[-300:]
     assert "1 open integrity incident(s) [stale]" in run.stdout
 
 

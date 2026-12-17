@@ -20,8 +20,7 @@ import argparse
 import sqlite3
 import sys
 from collections import Counter
-from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -47,18 +46,6 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 5000")
     return conn
-
-
-@contextmanager
-def _connection(db_path: Path) -> Iterator[sqlite3.Connection]:
-    """A connection whose `with` commits AND closes.
-
-    `apply_retire` opens one per read and one per write as `with connect(...)`.
-    A sqlite3 connection's own `with` only commits, so passing `_connect`
-    left two open handles per row for the garbage collector to find.
-    """
-    with closing(_connect(db_path)) as conn, conn:
-        yield conn
 
 
 _COLUMNS = ("url_canonical", "zotero_key", "pending_key", "claimed_at")
@@ -205,7 +192,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     with build_client(config, timeout=30.0) as zotero:
-        counts = apply_retire(steps, db_path=db_path, zotero=zotero, connect=_connection)
+        # A bare connection: apply_retire wraps each one in `closing(...)` and
+        # its own `with`, so it commits and closes every handle it opens.
+        counts = apply_retire(steps, db_path=db_path, zotero=zotero, connect=_connect)
     print(
         f"\ntrashed {counts['trashed']}, rows dropped without an item "
         f"{counts['row_only']}, skipped {counts['skipped']}, "
