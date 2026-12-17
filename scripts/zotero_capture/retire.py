@@ -43,6 +43,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -203,6 +204,22 @@ def journal_path(db_path: Path) -> Path:
     return db_path.with_name(f"{db_path.name}.retired.jsonl")
 
 
+# The row the plan judged, and no other; bound to (url, key). The URL alone
+# matches whatever holds it now, and the key alone cannot tell the planned
+# row-only row from a claim taken since, because both read "". So an empty key
+# also requires no claim: the line plan_retire draws, redrawn at the moment of
+# destruction rather than trusted from the snapshot. Written out in full in
+# each statement rather than formatted in, so no SQL is ever built from parts.
+_SELECT_PLANNED = (
+    "SELECT * FROM url_index WHERE url_canonical = ? AND zotero_key = ?"
+    " AND (zotero_key <> '' OR pending_key = '')"
+)
+_DELETE_PLANNED = (
+    "DELETE FROM url_index WHERE url_canonical = ? AND zotero_key = ?"
+    " AND (zotero_key <> '' OR pending_key = '')"
+)
+
+
 def apply_retire(
     steps: list[RetireStep],
     *,
@@ -243,21 +260,31 @@ def _retire_steps(steps, *, db_path, zotero, connect, clock, journal, ops, count
             action="trash" if step.zotero_key else "row_only",
             before={"zotero_key": step.zotero_key, "reason": step.reason},
         )
+        planned = (step.url, step.zotero_key)
         try:
             # Journal BEFORE anything is destroyed. Zotero's trash restores the
             # item but not the sighting history, so without this the index half
             # of the operation is a one-way door.
-            with connect(db_path) as conn:
-                row = conn.execute(
-                    "SELECT * FROM url_index WHERE url_canonical = ?", (step.url,)
-                ).fetchone()
-                tags = [
-                    r[0]
-                    for r in conn.execute(
-                        "SELECT tag FROM pending_tags WHERE url_canonical = ?",
-                        (step.url,),
-                    )
-                ]
+            #
+            # The PLANNED row only. Selected by URL alone, a row replaced since
+            # the plan went into this record as "retired" under a key the run
+            # never judged, along with its new owner's queued sightings.
+            #
+            # `closing` as well as `conn`: sqlite3's own context manager ends
+            # the transaction and leaves the connection open.
+            with closing(connect(db_path)) as conn, conn:
+                row = conn.execute(_SELECT_PLANNED, planned).fetchone()
+                tags = (
+                    []
+                    if row is None
+                    else [
+                        r[0]
+                        for r in conn.execute(
+                            "SELECT tag FROM pending_tags WHERE url_canonical = ?",
+                            (step.url,),
+                        )
+                    ]
+                )
             with journal.open("a", encoding="utf-8") as fh:
                 fh.write(
                     json.dumps(
@@ -278,33 +305,43 @@ def _retire_steps(steps, *, db_path, zotero, connect, clock, journal, ops, count
                     ops.outcome(seq, "refused", "no longer the planned item")
                     counts["skipped"] += 1
                     continue
-                counts["trashed"] += 1
-            else:
-                counts["row_only"] += 1
+            # Nothing is counted until the row is gone. Counted when Zotero
+            # answered, a refused drop still read as completed work and a drop
+            # that raised counted one step twice, as trashed AND failed. The
+            # counts now say what the operation journal says: done, refused or
+            # failed, once per step.
+            #
             # Compare-and-swap on the pair that was PLANNED. Deleting by URL
             # alone deleted whatever row held that URL now -- and between the
             # plan and here, another session can drop this row and capture can
             # recreate the URL under a different key. The old code trashed K1
             # and then deleted K2's row, leaving K2 in the library with nothing
             # indexing it.
-            with connect(db_path) as conn:
-                dropped = conn.execute(
-                    "DELETE FROM url_index WHERE url_canonical = ? AND zotero_key = ?",
-                    (step.url, step.zotero_key),
-                ).rowcount
+            with closing(connect(db_path)) as conn, conn:
+                dropped = conn.execute(_DELETE_PLANNED, planned).rowcount
                 if dropped:
-                    # Only this row's queued sightings. If the row was replaced,
-                    # the queue now belongs to whoever replaced it.
-                    conn.execute(
-                        "DELETE FROM pending_tags WHERE url_canonical = ?",
-                        (step.url,),
+                    # Only the sightings the journal holds. Deleting by URL also
+                    # took any queued during the trash round trip, which were in
+                    # neither the journal nor the index afterwards. Left queued,
+                    # they stay on record against the URL instead of vanishing.
+                    conn.executemany(
+                        "DELETE FROM pending_tags WHERE url_canonical = ? AND tag = ?",
+                        [(step.url, tag) for tag in tags],
                     )
             if not dropped:
+                # Skipped: the step did not complete. Its item, if it had one,
+                # is in Zotero's trash all the same, so the log says so by key.
                 logger.warning(
-                    "trashed item %s but its index row was replaced; leaving the new row alone",
-                    step.zotero_key or "(none)",
+                    "%s, but the index row for %s was replaced or claimed since the plan;"
+                    " leaving the new row alone and counting the step as skipped",
+                    f"trashed item {step.zotero_key}" if step.zotero_key else "no item to trash",
+                    step.url,
                 )
-            ops.outcome(seq, "done" if dropped else "refused", "" if dropped else "row replaced")
+                ops.outcome(seq, "refused", "row replaced")
+                counts["skipped"] += 1
+                continue
+            ops.outcome(seq, "done")
+            counts["trashed" if step.zotero_key else "row_only"] += 1
         except Exception as e:  # noqa: BLE001 - one bad row must not stop the pass
             logger.error("retire failed for %s: %s", step.url, e)
             ops.outcome(seq, "failed", str(e))
