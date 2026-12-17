@@ -55,54 +55,87 @@ def move_url(
         it, and the address that WAS captured is gone from both stores. Nothing
         can recover it.
 
-    So the write that can be undone goes first. A refusal returns a reason
+    So the write that can be undone goes first, and everything the index can
+    already say no to is asked BEFORE it: a check that runs after the item write
+    can only report a half-move, not prevent one. A refusal returns a reason
     rather than raising: every caller is a bulk pass over many rows, and one
-    row's stale plan must not end the run.
+    row's stale plan must not end the run. An error (the API, a locked index)
+    still raises, after the index has been left exactly as it was.
     """
     if not zotero_key:
         return "row has no zotero key"
+    if not new or not new.strip():
+        # Both stores would agree afterwards -- on nothing. The captured address
+        # would be gone from each, which is the unrecoverable outcome above.
+        return "no url to move to"
     if old == new:
         return "already at that url"
 
-    # expect_url is carried HERE rather than left to callers. Every caller
-    # selects from a snapshot and writes later by key, and optimistic versioning
-    # does not cover that gap -- it stops a write racing the final GET, not an
-    # edit that landed before it.
-    if not zotero._patch_item_url(zotero_key, new, expect_url=old):
-        # NOT success. Rewriting the index row anyway would leave it claiming a
-        # corrected URL with nothing behind it, and the pass would report a
-        # repair that did not happen.
-        logger.warning(
-            "not moving %s: item %s is gone, trashed, or no longer that item",
-            old,
-            zotero_key,
-        )
-        return "item is gone, trashed, or no longer the one selected"
-
-    # ...AND zotero_key: between the plan and here another session can have
-    # replaced this row, and rewriting by URL alone moves a row that belongs to
-    # a different item.
     with connect(db_path) as conn:
-        moved = conn.execute(
-            "UPDATE url_index SET url_canonical = ? WHERE url_canonical = ? AND zotero_key = ?",
-            (new, old, zotero_key),
-        ).rowcount
+        # Every caller plans from a snapshot, so both facts the index UPDATE
+        # depends on are read again here, before the item is touched.
+        row = conn.execute(
+            "SELECT zotero_key FROM url_index WHERE url_canonical = ?", (old,)
+        ).fetchone()
+        if row is None or row[0] != zotero_key:
+            logger.warning("not moving %s: its index row is no longer item %s's", old, zotero_key)
+            return "index row was replaced"
+        if conn.execute("SELECT 1 FROM url_index WHERE url_canonical = ?", (new,)).fetchone():
+            # url_canonical is the PRIMARY KEY: the UPDATE below could only
+            # raise, and it used to -- after the item had already moved.
+            logger.warning("not moving %s: %s is already in the index", old, new)
+            return "another row already holds that url"
+
+        # expect_url is carried HERE rather than left to callers. Every caller
+        # selects from a snapshot and writes later by key, and optimistic
+        # versioning does not cover that gap -- it stops a write racing the
+        # final GET, not an edit that landed before it.
+        if not zotero._patch_item_url(zotero_key, new, expect_url=old):
+            # NOT success. Rewriting the index row anyway would leave it
+            # claiming a corrected URL with nothing behind it, and the pass
+            # would report a repair that did not happen.
+            logger.warning(
+                "not moving %s: item %s is gone, trashed, or no longer that item",
+                old,
+                zotero_key,
+            )
+            return "item is gone, trashed, or no longer the one selected"
+
+        # The row and its queue move in ONE transaction. As separate statements
+        # a failure between them left the row at `new` and its sightings under
+        # `old`, an address no row holds and so nothing ever drains. IMMEDIATE
+        # takes the write lock up front, so a concurrent capture waits rather
+        # than slipping a statement in between.
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            # ...AND zotero_key: the preflight above cannot see a session that
+            # replaced this row while the item was being written, and
+            # rewriting by URL alone would move a row that belongs to a
+            # different item.
+            moved = conn.execute(
+                "UPDATE url_index SET url_canonical = ? WHERE url_canonical = ? AND zotero_key = ?",
+                (new, old, zotero_key),
+            ).rowcount
+            if moved:
+                # The queue is keyed by URL and the row just moved out from
+                # under it. Left behind, those sightings sit under an address no
+                # index row will ever revisit: the recurring branch only runs
+                # for a URL that is in the index, and this one no longer is.
+                conn.execute(
+                    "INSERT OR IGNORE INTO pending_tags (url_canonical, tag)"
+                    " SELECT ?, tag FROM pending_tags WHERE url_canonical = ?",
+                    (new, old),
+                )
+                conn.execute("DELETE FROM pending_tags WHERE url_canonical = ?", (old,))
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
     if not moved:
         logger.warning(
             "moved item %s but its index row was replaced; leaving the new row alone",
             zotero_key,
         )
         return "index row was replaced"
-
-    # The queue is keyed by URL and the row just moved out from under it. Left
-    # behind, those sightings sit under an address no index row will ever
-    # revisit: the recurring branch only runs for a URL that is in the index,
-    # and this one no longer is.
-    with connect(db_path) as conn:
-        conn.execute(
-            "INSERT OR IGNORE INTO pending_tags (url_canonical, tag)"
-            " SELECT ?, tag FROM pending_tags WHERE url_canonical = ?",
-            (new, old),
-        )
-        conn.execute("DELETE FROM pending_tags WHERE url_canonical = ?", (old,))
     return ""

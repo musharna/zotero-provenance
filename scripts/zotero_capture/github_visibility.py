@@ -39,9 +39,6 @@ import subprocess
 from collections.abc import Mapping
 from typing import Any
 
-import httpx
-
-from .title_fetcher import UnsafeHostError
 from .url_processing import split_url
 
 logger = logging.getLogger(__name__)
@@ -50,7 +47,7 @@ logger = logging.getLogger(__name__)
 # fragment, a query, or a trailing `.git@sha` must not be swallowed into the
 # name and then queried as if it were one.
 _NAME = r"[A-Za-z0-9_.-]+"
-_SLUG_RE = re.compile(rf"^/({_NAME})/({_NAME})/?$")
+_SLUG_RE = re.compile(rf"^/({_NAME})/({_NAME})/?\Z")
 _NAME_RE = re.compile(_NAME)
 # "." and ".." pass `_NAME` but are not names: GitHub reserves them, and httpx
 # resolves them as path segments, so `/repos/../user` is a request for `/user`.
@@ -128,25 +125,23 @@ def read_token(env: Mapping[str, str] | None = None) -> str:
     if token:
         return _sendable_or_empty(token, "GITHUB_TOKEN")
     try:
+        # errors="replace": bytes that are not UTF-8 become U+FFFD instead of
+        # raising UnicodeDecodeError out of a function that promises "" for no
+        # token. A replaced token is non-ASCII, so it is refused below.
         out = subprocess.run(
             ["gh", "auth", "token"],
             capture_output=True,
+            text=True,
+            errors="replace",
             timeout=15,
         )
     except (OSError, subprocess.SubprocessError) as e:
         logger.info("no GitHub token available (%s)", e)
         return ""
     if out.returncode != 0:
-        # Decoded leniently: this is only ever logged, and a stray byte in an
-        # error message must not turn "no token" into a crash.
-        err = (out.stderr or b"").decode("utf-8", "replace").strip()
-        logger.info("gh could not supply a token: %s", err[:120])
+        logger.info("gh could not supply a token: %s", (out.stderr or "").strip()[:120])
         return ""
-    try:
-        token = (out.stdout or b"").decode("utf-8").strip()
-    except UnicodeDecodeError:
-        logger.warning("gh printed a token that is not UTF-8; not using it")
-        return ""
+    token = (out.stdout or "").strip()
     return _sendable_or_empty(token, "gh auth token") if token else ""
 
 
@@ -183,27 +178,18 @@ def repo_visibility(slug: tuple[str, str], *, client: Any, token: str) -> str:
     if not _is_name(owner, _OWNER_MAX) or not _is_name(repo):
         logger.warning("not a repository name, not asked: %.120r", slug)
         return UNKNOWN
-    try:
-        resp = client.get(
-            f"https://api.github.com/repos/{owner}/{repo}",
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-        )
-    except (httpx.HTTPError, UnsafeHostError) as e:
-        # "We could not ask" is UNKNOWN by this module's own vocabulary. Raised,
-        # one slow request cost the caller every answer it had already
-        # collected. `UnsafeHostError` is the production client's address
-        # guard, which is how a DNS failure for api.github.com arrives.
-        logger.warning(
-            "could not ask GitHub about %s/%s (%s); treating as unknown",
-            owner,
-            repo,
-            type(e).__name__,
-        )
-        return UNKNOWN
+    # A request that cannot be made (an `httpx.HTTPError`, or the production
+    # client's `UnsafeHostError` when api.github.com does not resolve) RAISES:
+    # the caller reports it per row as "could not ask" and counts it UNKNOWN,
+    # which is a different message from GitHub answering 404.
+    resp = client.get(
+        f"https://api.github.com/repos/{owner}/{repo}",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
     if resp.status_code == 200:
         return VISIBLE
     if resp.status_code in (401, 403):

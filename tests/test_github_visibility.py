@@ -199,11 +199,14 @@ def test_repo_visibility_asks_only_about_the_repository_it_was_named(slug) -> No
     "exc",
     [httpx.ConnectTimeout, httpx.ReadTimeout, httpx.ConnectError, httpx.RemoteProtocolError],
 )
-def test_a_failed_request_is_unknown_and_the_next_repo_is_still_asked(exc) -> None:
-    """UNKNOWN is documented as "this token cannot see it either, OR WE COULD
-    NOT ASK". A timeout raised out instead, and the caller's loop -- which
-    applies nothing until every row has been asked -- lost every answer it had
-    already collected to one slow request."""
+def test_a_failed_request_raises_a_type_the_caller_reports_and_the_next_repo_is_asked(exc) -> None:
+    """A request that could not be made is not a GitHub answer. Since master's
+    corroborate_github review (merged here), the caller catches exactly
+    `_COULD_NOT_ASK` per row and prints "could not ask", distinct from a 404's
+    "unknown". So this module must RAISE the transport's own error -- swallowing
+    it into UNKNOWN would hide that distinction -- and must not raise anything
+    the caller does not catch."""
+    import corroborate_github
 
     def handler(req: httpx.Request) -> httpx.Response:
         if req.url.path == "/repos/a/slow":
@@ -211,24 +214,30 @@ def test_a_failed_request_is_unknown_and_the_next_repo_is_still_asked(exc) -> No
         return httpx.Response(200)
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as c:
-        assert repo_visibility(("a", "slow"), client=c, token="t") == UNKNOWN
+        with pytest.raises(exc) as info:
+            repo_visibility(("a", "slow"), client=c, token="t")
+        assert isinstance(info.value, corroborate_github._COULD_NOT_ASK)
         assert repo_visibility(("a", "b"), client=c, token="t") == VISIBLE
 
 
-def test_the_real_client_s_dns_refusal_is_unknown_not_a_crash() -> None:
+def test_the_real_client_s_dns_refusal_is_a_could_not_ask_error() -> None:
     """Drives the production builder, address guard included. When
     api.github.com does not resolve, the guard raises `UnsafeHostError` -- not
-    an httpx error -- and that escaped `repo_visibility` too."""
+    an httpx error -- and the caller must be able to catch it as "could not
+    ask"."""
     import ipaddress
 
-    from zotero_capture.title_fetcher import build_fetch_client
+    import corroborate_github
+    from zotero_capture.title_fetcher import UnsafeHostError, build_fetch_client
 
     def no_dns(host: str):
         raise OSError("Temporary failure in name resolution")
 
     ok = httpx.MockTransport(lambda req: httpx.Response(200))
     with build_fetch_client(transport=ok, resolve=no_dns) as c:
-        assert repo_visibility(("a", "b"), client=c, token="t") == UNKNOWN
+        with pytest.raises(UnsafeHostError) as info:
+            repo_visibility(("a", "b"), client=c, token="t")
+    assert isinstance(info.value, corroborate_github._COULD_NOT_ASK)
     # Positive control: same builder, a public answer, and the guard lets it by.
     public = lambda host: [ipaddress.ip_address("140.82.112.6")]  # noqa: E731
     with build_fetch_client(transport=ok, resolve=public) as c:

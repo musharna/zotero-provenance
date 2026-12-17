@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -13,6 +15,38 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+
+
+class KnownDefect(AssertionError):
+    """The one failure a strict xfail was written for.
+
+    `xfail(strict=True)` alone counts ANY exception as the documented bug, and
+    `raises=AssertionError` counts any failed `assert`, positive controls
+    included: a regression in the path the test calls healthy is recorded as
+    XFAIL, a pass. So every strict xfail here pins `raises=KnownDefect`, and
+    only the statement that reproduces the defect runs inside `known_defect()`,
+    which re-raises its failure as this type. Anything else the test body
+    raises is not a KnownDefect and fails the run. test_xfail_discipline.py
+    holds every xfail in tests/ to this.
+    """
+
+
+@contextmanager
+def known_defect(*kinds: type[BaseException]) -> Iterator[None]:
+    """Re-raise a failure of the wrapped statement, of the given kinds, as KnownDefect.
+
+    With no kinds, a failed `assert`. Pass the exception the defect raises
+    (`ValueError`, `pytest.fail.Exception` for a `pytest.raises` that did not
+    raise) when it is not an assertion. Never swallows: a statement that does
+    not fail leaves nothing to convert, and the strict xfail turns into XPASS.
+    """
+    caught = kinds or (AssertionError,)
+    try:
+        yield
+    except KnownDefect:
+        raise
+    except caught as exc:
+        raise KnownDefect(f"{type(exc).__name__}: {exc}") from exc
 
 
 def clean_env(state: Path) -> dict[str, str]:

@@ -79,18 +79,44 @@ CREATE INDEX IF NOT EXISTS incidents_open ON incidents(status, opened_at);
 # not.
 BUSY_TIMEOUT_MS = 1000
 
+# The largest LIMIT SQLite can hold. A Python int past it does not bind, and a
+# literal past it is read as a REAL, which LIMIT rejects as a datatype mismatch.
+_SQLITE_INT_MAX = 2**63 - 1
+
 
 def _connect(db_path: Path, *, create: bool) -> sqlite3.Connection | None:
+    """Open the ledger. Without `create`, a missing ledger is None, never a new file.
+
+    Readers used to check `path.exists()` and then call `sqlite3.connect`, which
+    creates whatever is missing. A ledger removed between the two came back as
+    a zero-byte database with no `incidents` table, and every later read raised
+    on it: a race turned an absent ledger, which is silence, into a permanent
+    fault. `mode=rw` makes the open itself refuse a missing file, so there is no
+    window, and only a file that is really gone reads as absent -- one that is
+    there but cannot be opened still raises.
+    """
     path = Path(db_path)
-    if not create and not path.exists():
-        return None
     if create:
         path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path)
-    conn.row_factory = sqlite3.Row
-    conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
-    if create:
-        conn.executescript(SCHEMA)
+        conn = sqlite3.connect(path)
+    else:
+        try:
+            conn = sqlite3.connect(f"{path.absolute().as_uri()}?mode=rw", uri=True)
+        except sqlite3.OperationalError:
+            if not path.exists():
+                return None
+            raise
+    # Everything after the open can raise -- a corrupt file fails the schema
+    # step -- and the capture worker journals once per URL, so a handle that
+    # escapes here is one leaked per failing citation.
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+        if create:
+            conn.executescript(SCHEMA)
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
@@ -125,6 +151,12 @@ def open_incident(
 
 
 def open_incidents(db_path: Path, *, limit: int | None = None) -> list[dict]:
+    """Open incidents, oldest first; at most `limit` of them when one is given.
+
+    A limit past SQLite's 64-bit range is clamped rather than passed through:
+    it means "more rows than there are", and `--limit` is an argparse `int`
+    with no ceiling, so it used to crash the listing with a datatype mismatch.
+    """
     conn = _connect(db_path, create=False)
     if conn is None:
         return []
@@ -133,9 +165,13 @@ def open_incidents(db_path: Path, *, limit: int | None = None) -> list[dict]:
             "SELECT incident_id, opened_at, url, root, pinned_root, kind"
             " FROM incidents WHERE status = 'open' ORDER BY opened_at, incident_id"
         )
+        params: tuple[int, ...] = ()
         if limit is not None:
-            sql += f" LIMIT {int(limit)}"
-        return [dict(row) for row in conn.execute(sql)]
+            # Any negative LIMIT is "no limit" to SQLite, so -1 keeps that
+            # meaning for negatives too large to bind.
+            sql += " LIMIT ?"
+            params = (max(min(int(limit), _SQLITE_INT_MAX), -1),)
+        return [dict(row) for row in conn.execute(sql, params)]
     finally:
         conn.close()
 
@@ -176,6 +212,10 @@ def acknowledge(db_path: Path, incident_ids: list[str], *, now: str = "") -> lis
     implementation appended whatever string it was given to a file, printed
     "acknowledged 1 incident(s)", and left the real incident open — a typo that
     looked like success.
+
+    An id with no UTF-8 form is unknown too. A non-UTF-8 byte on the command
+    line reaches here as a lone surrogate, which sqlite3 refuses to bind; that
+    refusal used to escape the loop and roll back every valid id before it.
     """
     conn = _connect(db_path, create=False)
     if conn is None:
@@ -184,11 +224,16 @@ def acknowledge(db_path: Path, incident_ids: list[str], *, now: str = "") -> lis
     try:
         with conn:
             for incident_id in incident_ids:
-                cur = conn.execute(
-                    "UPDATE incidents SET status = 'acknowledged', closed_at = ?"
-                    " WHERE incident_id = ? AND status = 'open'",
-                    (now, incident_id),
-                )
+                try:
+                    cur = conn.execute(
+                        "UPDATE incidents SET status = 'acknowledged', closed_at = ?"
+                        " WHERE incident_id = ? AND status = 'open'",
+                        (now, incident_id),
+                    )
+                except UnicodeEncodeError:
+                    # Every stored id is valid UTF-8 -- sqlite3 cannot write
+                    # anything else -- so this one names no row.
+                    continue
                 if cur.rowcount:
                     resolved.append(incident_id)
     finally:
