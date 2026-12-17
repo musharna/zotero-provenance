@@ -39,6 +39,8 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
+from conftest import KnownDefect, known_defect
+
 from zotero_capture import cli, health_ledger, sqlite_cache, title_fetcher
 from zotero_capture.capture import capture_message
 from zotero_capture.health_cli import _log_lines
@@ -401,6 +403,7 @@ def test_repair_urls_apply_closes_its_connections(tmp_path, monkeypatch, sqlite_
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason=(
         "verify_dois.main reads the index under `with sqlite3.connect(...)`, "
         "which commits but never closes, so the connection outlives the read"
@@ -423,7 +426,8 @@ def test_verify_dois_closes_the_index_connection(tmp_path, monkeypatch, sqlite_t
     assert "library rows : 2\n" in out
     assert "DOIs found   : 1\n" in out
     assert sqlite_tracker.opened_since(mark) == 1
-    assert sqlite_tracker.still_open(mark) == 0
+    with known_defect():
+        assert sqlite_tracker.still_open(mark) == 0
 
 
 # --- HTTP: the title fetcher's own client ------------------------------------

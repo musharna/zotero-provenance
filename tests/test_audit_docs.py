@@ -36,7 +36,7 @@ import httpx
 import pytest
 import respx
 
-from conftest import PLUGIN_ROOT, clean_env
+from conftest import clean_env, known_defect, KnownDefect, PLUGIN_ROOT
 from zotero_capture import cli
 from zotero_capture import health_cli
 from zotero_capture.capture import MAX_REENRICH_PER_RUN, capture_message
@@ -114,6 +114,7 @@ def _readme_pip_line() -> set[str]:
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="README.md:37 pip line installs five packages; defusedxml (pyproject runtime dep, "
     "imported at module scope by title_fetcher) is missing, so the hook cannot start",
 )
@@ -126,7 +127,8 @@ def test_readme_pip_line_installs_every_runtime_dependency() -> None:
     assert named == {"httpx", "beautifulsoup4", "idna", "linkify-it-py", "markdown-it-py"}
     assert named <= declared
     # The claim: following the README line yields an interpreter that can run the hooks.
-    assert declared - named == set()
+    with known_defect():
+        assert declared - named == set()
 
 
 def _shadowing_python(tmp_path: Path, hidden: str) -> Path:
@@ -161,6 +163,7 @@ def _check_deps(py: Path, log: Path, env: dict[str, str]) -> subprocess.Complete
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="hooks/lib.sh:71 zp_check_deps probes 5 modules but not defusedxml, so a missing "
     "defusedxml passes the check and the hook dies on a raw ImportError it promises to prevent",
 )
@@ -192,7 +195,8 @@ def test_hook_dependency_probe_names_every_import_the_capture_needs(tmp_path: Pa
     assert "defusedxml hidden by test_audit_docs" in imported.stderr
 
     # The claim: the probe reports it instead of letting the hook crash on it.
-    assert _check_deps(py, log, env).returncode == 1
+    with known_defect():
+        assert _check_deps(py, log, env).returncode == 1
 
 
 def test_documented_console_scripts_and_module_entry_point_exist(tmp_path: Path) -> None:
@@ -860,6 +864,7 @@ def test_named_tracking_parameters_are_stripped() -> None:
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="docs/design.md:150 says `utm_*` is stripped; url_processing.TRACKING_PARAMS is a "
     "fixed list, so GA4's utm_source_platform/utm_creative_format/utm_marketing_tactic survive "
     "and split one source into several items",
@@ -867,7 +872,8 @@ def test_named_tracking_parameters_are_stripped() -> None:
 def test_every_utm_parameter_is_stripped() -> None:
     assert canonicalize("https://h.org/p?id=7&utm_source=n") == "https://h.org/p?id=7"  # control
     for field in ("utm_source_platform", "utm_creative_format", "utm_marketing_tactic"):
-        assert canonicalize(f"https://h.org/p?id=7&{field}=v") == "https://h.org/p?id=7", field
+        with known_defect():
+            assert canonicalize(f"https://h.org/p?id=7&{field}=v") == "https://h.org/p?id=7", field
 
 
 def test_amp_is_decoded_so_rendered_and_plain_links_dedupe() -> None:
@@ -880,6 +886,7 @@ def test_amp_is_decoded_so_rendered_and_plain_links_dedupe() -> None:
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="docs/design.md:188 says only &amp; is decoded because &sol;/&num; would store a "
     "different resource; extract_urls (markdown-it) decodes both, storing /a/b and /a#b",
 )
@@ -891,9 +898,10 @@ def test_only_amp_is_decoded() -> None:
         "[x](https://h.org/a&sol;b)": "https://h.org/a&sol;b",
         "see https://h.org/a&num;b now": "https://h.org/a&num;b",
     }
-    assert {text: extract_urls(text) for text in written} == {
-        text: [raw] for text, raw in written.items()
-    }
+    with known_defect():
+        assert {text: extract_urls(text) for text in written} == {
+            text: [raw] for text, raw in written.items()
+        }
 
 
 def test_claims_are_local_and_need_a_sentence(tmp_db: Path) -> None:
@@ -994,6 +1002,7 @@ def test_identifiers_are_resolved_not_scraped() -> None:
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="docs/design.md:18 says arxiv.org is resolved via the export API; title_fetcher.py:236 "
     "matches only YYMM.NNNNN ids, so old-style ids (hep-th/9711200) fall back to the scrape "
     "arXiv refuses and stay title:unresolved",
@@ -1007,7 +1016,8 @@ def test_old_style_arxiv_ids_are_resolved_too() -> None:
             == "Attention Is All You Need"
         )
         got = fetch_title("https://arxiv.org/abs/hep-th/9711200", client=client)
-    assert got == "The Large N Limit of Superconformal Field Theories and Supergravity", seen
+    with known_defect():
+        assert got == "The Large N Limit of Superconformal Field Theories and Supergravity", seen
 
 
 def test_identifier_failure_falls_back_to_the_ordinary_scrape() -> None:
@@ -1095,6 +1105,7 @@ def _page_client(body: bytes) -> httpx.Client:
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="docs/design.md:61 says a page over 5 MB is skipped, never prefix-hashed; snapshot.py:80 "
     "hashes up to 32 MiB and records a prefix hash past that (covers_bytes, complete=False)",
 )
@@ -1113,7 +1124,8 @@ def test_a_page_over_5_mb_is_not_hashed() -> None:
     big = b"\0" * (6 * 1024 * 1024)
     with _page_client(big) as client:
         read = hash_page("https://papers.org/big.pdf", client=client)
-    assert not (read.complete and read.covers_bytes == len(big)), "a 6 MiB page was hashed"
+    with known_defect():
+        assert not (read.complete and read.covers_bytes == len(big)), "a 6 MiB page was hashed"
 
 
 def test_hash_is_stamped_onto_extra_preserving_other_lines() -> None:
@@ -1249,6 +1261,7 @@ def test_unknown_incident_id_exits_nonzero_and_changes_nothing(tmp_path: Path) -
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="scripts/zotero_capture/health_cli.py:7 docstring says it 'Exits 0 no matter what'; "
     "`--ack <unknown>` exits 1 (as design.md requires) and a crash under __main__ exits 3",
 )
@@ -1257,7 +1270,8 @@ def test_health_cli_docstring_exit_claim(tmp_path: Path) -> None:
     state.mkdir()
     assert _health(state).returncode == 0  # control: the hook path does exit 0
     rc = _health(state, "--ack", "nosuch").returncode
-    assert rc == 0 or "Exits 0 no matter what" not in health_cli.__doc__
+    with known_defect():
+        assert rc == 0 or "Exits 0 no matter what" not in health_cli.__doc__
 
 
 def test_future_dated_records_are_a_clock_problem() -> None:

@@ -31,6 +31,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from conftest import KnownDefect, known_defect
+
 from zotero_capture import cli, health_cli, staleness, title_fetcher
 from zotero_capture import github_visibility
 from zotero_capture.config import (
@@ -200,6 +202,7 @@ def test_load_config_without_argument_reads_os_environ(monkeypatch, tmp_path):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="config.py:66 the missing-credentials error always names the default secrets "
     "path, even when ZOTERO_SECRETS_FILE points the hooks at another file",
 )
@@ -213,12 +216,14 @@ def test_missing_message_names_the_secrets_file_actually_in_use(tmp_path):
         load_config({**env, "ZOTERO_SECRETS_FILE": custom})
     # The hooks source $ZOTERO_SECRETS_FILE, not the default; telling the user
     # to edit the default sends them to a file nothing reads.
-    assert custom in str(exc.value)
+    with known_defect():
+        assert custom in str(exc.value)
     assert DEFAULT_SECRETS_FILE not in str(exc.value)
 
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="config.py:61 a CR left by a CRLF secrets file is accepted in a required "
     "value; build_client then fails every capture with httpx.InvalidURL, not a ConfigError",
 )
@@ -256,8 +261,9 @@ def test_carriage_return_from_a_crlf_secrets_file_is_a_config_error(tmp_path):
             web_sources_collection_key="C",
             transport=httpx.MockTransport(lambda r: httpx.Response(200)),
         )
-    with pytest.raises(ConfigError) as exc:
-        load_config({**FULL, "ZOTERO_LIBRARY_ID": library_id})
+    with known_defect(pytest.fail.Exception):
+        with pytest.raises(ConfigError) as exc:
+            load_config({**FULL, "ZOTERO_LIBRARY_ID": library_id})
     assert "ZOTERO_LIBRARY_ID" in str(exc.value)
 
 
@@ -317,6 +323,7 @@ def test_hooks_and_python_agree_on_the_state_dir(tmp_path):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="config.py:53 with HOME set but empty, Python resolves the relative "
     "'.local/state/zotero-provenance' while hooks/lib.sh resolves "
     "'/.local/state/zotero-provenance'",
@@ -324,19 +331,22 @@ def test_hooks_and_python_agree_on_the_state_dir(tmp_path):
 def test_hooks_and_python_agree_on_the_state_dir_when_home_is_empty(tmp_path):
     assert _bash_state_dir(_bash_env(tmp_path)) == str(_state_dir(_bash_env(tmp_path)))
     env = _bash_env(tmp_path, HOME="")
-    assert _bash_state_dir(env) == str(_state_dir(env))
+    with known_defect():
+        assert _bash_state_dir(env) == str(_state_dir(env))
 
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="config.py:49-51 a relative XDG_STATE_HOME is used as-is, so the dedup index "
     "and log follow the hook's working directory (XDG spec: relative paths are invalid)",
 )
 def test_relative_xdg_state_home_is_ignored():
     assert _state_dir({"HOME": "/h", "XDG_STATE_HOME": "/abs"}) == Path("/abs/zotero-provenance")
-    assert _state_dir({"HOME": "/h", "XDG_STATE_HOME": "rel/state"}) == Path(
-        "/h/.local/state/zotero-provenance"
-    )
+    with known_defect():
+        assert _state_dir({"HOME": "/h", "XDG_STATE_HOME": "rel/state"}) == Path(
+            "/h/.local/state/zotero-provenance"
+        )
 
 
 # --------------------------------------------------------------------------
@@ -443,13 +453,15 @@ def test_api_base_default_override_and_trailing_slashes(monkeypatch):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="zotero_client.py:28 an empty ZOTERO_API_BASE yields '' instead of the "
     "default, so every request fails with httpx.UnsupportedProtocol",
 )
 def test_empty_api_base_falls_back_to_the_default(monkeypatch):
     assert api_base() == DEFAULT_API_BASE
     monkeypatch.setenv("ZOTERO_API_BASE", "")
-    assert api_base() == DEFAULT_API_BASE
+    with known_defect():
+        assert api_base() == DEFAULT_API_BASE
 
 
 @pytest.mark.parametrize(
@@ -642,6 +654,7 @@ def test_worker_deadline_override_and_fallbacks(monkeypatch):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="cli.py:67 str.isdigit() accepts a superscript digit that int() rejects, so "
     "ZOTERO_CAPTURE_WORKER_DEADLINE_S='²' raises ValueError instead of falling back to 120",
 )
@@ -649,11 +662,13 @@ def test_worker_deadline_non_decimal_digit_falls_back(monkeypatch):
     monkeypatch.setenv("ZOTERO_CAPTURE_WORKER_DEADLINE_S", "abc")
     assert cli._worker_deadline() == 120
     monkeypatch.setenv("ZOTERO_CAPTURE_WORKER_DEADLINE_S", "²")
-    assert cli._worker_deadline() == 120
+    with known_defect(ValueError):
+        assert cli._worker_deadline() == 120
 
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="cli.py:67 an all-digit ZOTERO_CAPTURE_WORKER_DEADLINE_S past C int range is "
     "returned unclamped; the worker's signal.alarm (cli.py:114) raises OverflowError",
 )
@@ -665,7 +680,8 @@ def test_worker_deadline_is_always_armable(monkeypatch):
         signal.alarm(cli._worker_deadline())
         assert signal.alarm(0) == 12
         monkeypatch.setenv("ZOTERO_CAPTURE_WORKER_DEADLINE_S", "99999999999")
-        signal.alarm(cli._worker_deadline())
+        with known_defect(OverflowError):
+            signal.alarm(cli._worker_deadline())
         assert signal.alarm(0) > 0
     finally:
         signal.alarm(0)
@@ -703,19 +719,22 @@ def _health_main(monkeypatch, tmp_path, window: str) -> int:
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="health_cli.py:66-69 float() accepts 'nan'; max(nan, 0.0) is nan and "
     "timedelta(hours=nan) raises ValueError, so the health check crashes (exit 3)",
 )
 def test_health_window_nan_falls_back_instead_of_crashing(monkeypatch, tmp_path, capsys):
     assert _health_main(monkeypatch, tmp_path, "abc") == 0
     assert capsys.readouterr().out == ""
-    assert _health_main(monkeypatch, tmp_path, "nan") == 0
+    with known_defect(ValueError):
+        assert _health_main(monkeypatch, tmp_path, "nan") == 0
     monkeypatch.setenv("ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS", "nan")
     assert health_cli._window() == timedelta(hours=24)
 
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="health_cli.py:66-69 'inf' or '1e300' parses as a float that timedelta cannot "
     "hold; OverflowError crashes the health check instead of a usable window",
 )
@@ -723,7 +742,8 @@ def test_health_window_nan_falls_back_instead_of_crashing(monkeypatch, tmp_path,
 def test_health_window_out_of_range_does_not_crash(monkeypatch, tmp_path, capsys, raw):
     assert _health_main(monkeypatch, tmp_path, "48") == 0
     assert capsys.readouterr().out == ""
-    assert _health_main(monkeypatch, tmp_path, raw) == 0
+    with known_defect(OverflowError):
+        assert _health_main(monkeypatch, tmp_path, raw) == 0
     assert math.isfinite(health_cli._window().total_seconds())
 
 
@@ -870,13 +890,15 @@ def test_title_fetch_sends_github_token_only_when_set(monkeypatch):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="title_fetcher.py:306 a whitespace-only GITHUB_TOKEN is sent as 'Bearer   ' "
     "(GitHub answers 401, title unresolved); github_visibility.read_token strips it",
 )
 def test_title_fetch_treats_a_blank_github_token_as_none(monkeypatch):
     assert github_visibility.read_token({"GITHUB_TOKEN": "   "}) != "   "
     assert _github_auth_header(None, monkeypatch) is None
-    assert _github_auth_header("   ", monkeypatch) is None
+    with known_defect():
+        assert _github_auth_header("   ", monkeypatch) is None
 
 
 # --------------------------------------------------------------------------

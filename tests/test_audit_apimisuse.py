@@ -24,6 +24,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from conftest import KnownDefect, known_defect
+
 from zotero_capture.capture import STALE_CLAIM_S, capture_message
 from zotero_capture.opjournal import OperationJournal, read_events, unfinished_operations
 from zotero_capture.prune import prune
@@ -363,7 +365,7 @@ def test_move_url_refuses_misuse_before_any_request(tmp_db: Path) -> None:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="ZoteroClient.add_tags(key, 'tag') writes one tag per character to the item",
 )
 def test_add_tags_given_one_string_does_not_write_its_characters() -> None:
@@ -382,12 +384,13 @@ def test_add_tags_given_one_string_does_not_write_its_characters() -> None:
         pass
     written = set(fake.tags(KEY)) - before
     # Either refused, or read as the one tag it names. Never its letters.
-    assert written in (set(), {"project:home"}), f"wrote {sorted(written)}"
+    with known_defect():
+        assert written in (set(), {"project:home"}), f"wrote {sorted(written)}"
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="ZoteroClient.post_webpage_item(tags='tag') creates the item with one tag per character",
 )
 def test_post_webpage_item_given_one_string_does_not_post_its_characters() -> None:
@@ -415,12 +418,13 @@ def test_post_webpage_item_given_one_string_does_not_post_its_characters() -> No
     except (TypeError, ValueError):
         pass
     posted = fake.tags("BBBB3333") if "BBBB3333" in fake.items else []
-    assert posted in ([], ["seen:2026-12-15"]), f"posted {posted}"
+    with known_defect():
+        assert posted in ([], ["seen:2026-12-15"]), f"posted {posted}"
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="sqlite_cache.queue_pending_tags(db, url, 'tag') queues one tag per character",
 )
 def test_queue_pending_tags_given_one_string_does_not_queue_its_characters(tmp_db: Path) -> None:
@@ -435,7 +439,8 @@ def test_queue_pending_tags_given_one_string_does_not_queue_its_characters(tmp_d
     except (TypeError, ValueError):
         pass
     queued = peek_pending_tags(tmp_db, URL_B)
-    assert queued in ([], ["seen:2026-12-15"]), f"queued {queued}"
+    with known_defect():
+        assert queued in ([], ["seen:2026-12-15"]), f"queued {queued}"
 
 
 # --------------------------------------------------------------------------
@@ -445,7 +450,7 @@ def test_queue_pending_tags_given_one_string_does_not_queue_its_characters(tmp_d
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason=(
         "capture_message(today=<datetime>) is accepted (datetime subclasses date) and "
         "writes 'seen:<timestamp>' tags, a timestamp accessDate and first_seen"
@@ -475,14 +480,15 @@ def test_capture_given_a_datetime_for_today_does_not_write_a_timestamp(tmp_db: P
     access = {obj["accessDate"] for obj in fake.posted}
     rows = {u: lookup_url(tmp_db, u) for u in (URL, URL_B)}
     first_seen = {r["first_seen"] for r in rows.values() if r is not None}
-    assert seen == {"seen:2026-12-15"}, f"seen tags {sorted(seen)}"
+    with known_defect():
+        assert seen == {"seen:2026-12-15"}, f"seen tags {sorted(seen)}"
     assert access == {"2026-12-15"}, f"accessDate {sorted(access)}"
     assert first_seen == {"2026-12-15"}, f"first_seen {sorted(first_seen)}"
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason=(
         "capture_message(now=<naive datetime>) stores a naive claimed_at; every later "
         "capture of that URL fails 'unexpected' in _resolve_claim and the claim never settles"
@@ -525,7 +531,8 @@ def test_a_claim_taken_with_a_naive_now_can_still_be_settled(tmp_db: Path) -> No
     assert [e for e in r2.errors if e.url == URL_B] == []
     # The misuse.
     errors_a = [(e.code, e.message) for e in r2.errors if e.url == URL]
-    assert errors_a == [], f"run 2 for the naive claim: {errors_a}"
+    with known_defect():
+        assert errors_a == [], f"run 2 for the naive claim: {errors_a}"
     assert lookup_url(tmp_db, URL)["zotero_key"] in fake.items
 
 
@@ -536,7 +543,7 @@ def test_a_claim_taken_with_a_naive_now_can_still_be_settled(tmp_db: Path) -> No
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason=(
         "re-entering one OperationJournal reuses its op_id, so an interrupted second run "
         "reads as ended and unfinished_operations never reports it"
@@ -568,12 +575,13 @@ def test_a_journal_reused_for_a_second_run_still_reports_that_run_interrupted(
     journal.step(target="K2", action="trash")
 
     unfinished = unfinished_operations(tmp_db)
-    assert [(o["last_target"], o["steps"]) for o in unfinished] == [("K2", 1)], unfinished
+    with known_defect():
+        assert [(o["last_target"], o["steps"]) for o in unfinished] == [("K2", 1)], unfinished
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason=(
         "OperationJournal.step() works without __enter__, so prune/apply_repair given an "
         "un-entered journal record steps with no start and a killed pass is never reported"
@@ -611,6 +619,7 @@ def test_a_pass_given_an_unentered_journal_is_still_reported_when_killed(tmp_db:
         return  # refusing a step outside the frame is an acceptable fix
     steps = [e for e in read_events(tmp_db) if e.get("event") == "step"]
     assert [s["target"] for s in steps] == ["AAAA4444"], "the step was journalled"
-    assert [(o["command"], o["last_target"]) for o in unfinished_operations(tmp_db)] == [
-        ("prune", "AAAA4444")
-    ], "a killed pass with a journalled step must be reported"
+    with known_defect():
+        assert [(o["command"], o["last_target"]) for o in unfinished_operations(tmp_db)] == [
+            ("prune", "AAAA4444")
+        ], "a killed pass with a journalled step must be reported"

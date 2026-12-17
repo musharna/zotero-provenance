@@ -26,6 +26,8 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
+from conftest import KnownDefect, known_defect
+
 from zotero_capture import cli, registry, sqlite_cache, staleness
 from zotero_capture import health_cli
 from zotero_capture.capture import capture_message
@@ -95,7 +97,7 @@ class closing_raw:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=sqlite3.OperationalError,
+    raises=KnownDefect,
     reason=(
         "sqlite_cache._connect skips the schema for any path string it has seen "
         "in this process, so a deleted, replaced or cwd-relative index is read "
@@ -124,12 +126,14 @@ def test_the_schema_is_ensured_for_the_file_not_for_the_spelling(
     # stale one". A missing or legacy index must be brought up to date, so an
     # absent URL reads as None, a restored row keeps its key, and a write to an
     # absent row reports False -- not `no such table` / `no such column`.
-    after = lookup_url(target, URL)
+    with known_defect(sqlite3.OperationalError):
+        after = lookup_url(target, URL)
     assert (after and after["zotero_key"]) == surviving_key
-    assert (
-        set_fetch_outcome(target, "https://other.test/", outcome="ok", at="x", final_url="")
-        is False
-    )
+    with known_defect(sqlite3.OperationalError):
+        assert (
+            set_fetch_outcome(target, "https://other.test/", outcome="ok", at="x", final_url="")
+            is False
+        )
 
 
 def test_a_never_seen_path_gets_its_schema_without_init_db(tmp_path: Path) -> None:
@@ -269,7 +273,7 @@ def test_load_config_with_a_mapping_reads_nothing_from_os_environ(
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason=(
         "config._state_dir expands '~' with the process HOME, not the HOME in the "
         "env mapping it was handed"
@@ -288,12 +292,13 @@ def test_state_dir_tilde_uses_the_home_of_the_mapping(tmp_path: Path, monkeypatc
     want = sandbox / "st"
     if var == "XDG_STATE_HOME":
         want = want / "zotero-provenance"
-    assert got == want, f"{var}='~/st' resolved under the process HOME: {got}"
+    with known_defect():
+        assert got == want, f"{var}='~/st' resolved under the process HOME: {got}"
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason=(
         "project_slug.derive_slug expands '~' in ZOTERO_CAPTURE_PROJECT_ROOTS with "
         "the process HOME, not the HOME in the env mapping it was handed"
@@ -310,7 +315,8 @@ def test_project_roots_tilde_uses_the_home_of_the_mapping(tmp_path: Path, monkey
     assert derive_slug(cwd, env=env_abs) == "proj"
 
     env_tilde = {"HOME": str(sandbox), "ZOTERO_CAPTURE_PROJECT_ROOTS": "~/code"}
-    assert derive_slug(cwd, env=env_tilde) == "proj"
+    with known_defect():
+        assert derive_slug(cwd, env=env_tilde) == "proj"
 
 
 # --- per-call memo in ZoteroClient.add_tags -----------------------------------

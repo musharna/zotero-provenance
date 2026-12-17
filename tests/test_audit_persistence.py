@@ -38,7 +38,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from conftest import PLUGIN_ROOT, clean_env
+from conftest import clean_env, known_defect, KnownDefect, PLUGIN_ROOT
 from zotero_capture import sqlite_cache
 from zotero_capture.capture import capture_message
 from zotero_capture.health import evaluate
@@ -196,7 +196,7 @@ def test_a_file_that_is_not_an_index_is_refused_and_left_byte_for_byte(
 
 @pytest.mark.xfail(
     strict=True,
-    raises=sqlite3.OperationalError,
+    raises=KnownDefect,
     reason="_SCHEMA_READY caches by path for the process, so an index file removed "
     "and recreated in-process is opened with no tables: 'no such table: url_index'",
 )
@@ -220,7 +220,8 @@ def test_an_index_recreated_inside_one_process_is_opened_with_its_schema(
     db.unlink()
 
     # A fresh index has no rows: None, not an exception.
-    assert lookup_url(db, URL_A) is None
+    with known_defect(sqlite3.OperationalError):
+        assert lookup_url(db, URL_A) is None
     insert_url(db, URL_B, "KEY2BBBB", SEEN)
     assert lookup_url(db, URL_B)["zotero_key"] == "KEY2BBBB"
 
@@ -458,7 +459,7 @@ def test_a_run_after_a_torn_journal_tail_is_still_reported_when_interrupted(
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="cli._emit_bootstrap_event appends after a torn capture.log line without "
     "a separator; the refusal it records merges into the fragment and health never sees it",
 )
@@ -501,7 +502,8 @@ def test_a_refusal_logged_after_a_torn_capture_log_line_is_reported(
     _emit_bootstrap_event("configuration-error", "missing ZOTERO_API_KEY")
     torn_warnings = warnings_for(torn)
 
-    assert any(w.startswith(prefix) for w in torn_warnings), torn_warnings
+    with known_defect():
+        assert any(w.startswith(prefix) for w in torn_warnings), torn_warnings
 
 
 # --- the plugin registry: another program's file ------------------------------
@@ -533,7 +535,7 @@ def _write_registry(home: Path, install_path: str) -> Path:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="registry.resolve_pinned catches only OSError around Path.resolve(); a NUL "
     "in installPath raises ValueError, and the SessionStart health check crashes on it",
 )
@@ -563,7 +565,8 @@ def test_a_registry_path_with_a_nul_byte_resolves_to_do_not_guess(tmp_path: Path
     bad_state.mkdir(parents=True)
     bad_registry = _write_registry(bad_state / ".home", str(root) + "\x00evil")
     bad = _run_checker(bad_state)
-    assert (bad.returncode, bad.stdout) == (0, ""), (
-        f"the health check crashed on a registry it should decline to read: {bad.stderr!r}"
-    )
+    with known_defect():
+        assert (bad.returncode, bad.stdout) == (0, ""), (
+            f"the health check crashed on a registry it should decline to read: {bad.stderr!r}"
+        )
     assert resolve_pinned(own_root=None, registry_path=bad_registry) == (None, None)

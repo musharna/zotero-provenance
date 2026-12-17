@@ -27,6 +27,8 @@ from datetime import date, datetime, timedelta, timezone
 import httpx
 import pytest
 
+from conftest import KnownDefect, known_defect
+
 from zotero_capture import capture, cli, health, health_cli, title_fetcher
 from zotero_capture.doi_gate import _count
 from zotero_capture.health import _hours, _parse_ts, evaluate
@@ -283,7 +285,7 @@ def test_one_byte_over_the_cap_is_cut_at_the_cap_whatever_the_chunking(pieces: i
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="hash_page uses a negative max_bytes as a negative slice index: covers_bytes<0",
 )
 def test_a_negative_cap_is_refused_rather_than_used_as_a_slice_from_the_end() -> None:
@@ -301,7 +303,8 @@ def test_a_negative_cap_is_refused_rather_than_used_as_a_slice_from_the_end() ->
         read = hash_page("https://a.test/x", client=_page_client([body]), max_bytes=-5)
     except ValueError:
         return  # refusing the cap is a correct answer
-    assert 0 <= read.covers_bytes <= len(body), read.covers_bytes
+    with known_defect():
+        assert 0 <= read.covers_bytes <= len(body), read.covers_bytes
     assert read.digest == hashlib.sha256(body[: read.covers_bytes]).hexdigest()
 
 
@@ -323,7 +326,7 @@ def _body_with_title_at(offset: int) -> bytes:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="title_fetcher stores a title cut at MAX_BYTES when </title> lies past the cap",
 )
 def test_a_title_straddling_the_byte_cap_is_not_stored_as_a_fragment() -> None:
@@ -343,7 +346,8 @@ def test_a_title_straddling_the_byte_cap_is_not_stored_as_a_fragment() -> None:
 
     straddling = _body_with_title_at(cap - 15) + b"word " * 20_000
     got = title_fetcher.fetch_title(url, client=_title_client(straddling))
-    assert got in ("Real Title Here", url), got
+    with known_defect():
+        assert got in ("Real Title Here", url), got
 
 
 # --- the host pacer ----------------------------------------------------------
@@ -399,7 +403,7 @@ def test_the_wait_is_the_interval_minus_time_already_spent() -> None:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="with --sleep 0 the request right after a 429 ignores Retry-After entirely",
 )
 def test_retry_after_is_honoured_on_the_next_request_even_with_no_base_interval() -> None:
@@ -419,7 +423,8 @@ def test_retry_after_is_honoured_on_the_next_request_even_with_no_base_interval(
     with pytest.raises(httpx.HTTPStatusError):
         _paced_fetch(p, _throttled("30"), "https://a.test/1", 0)
     _paced_fetch(p, _ok, "https://a.test/2", 0)
-    assert slept == [30.0], f"the host asked for 30 s and got {slept}"
+    with known_defect():
+        assert slept == [30.0], f"the host asked for 30 s and got {slept}"
 
 
 # --- Zotero pagination and retry arithmetic (mock transport) ------------------
@@ -539,7 +544,7 @@ def test_the_future_horizon_is_exactly_one_hour() -> None:
             timedelta(minutes=30),
             marks=pytest.mark.xfail(
                 strict=True,
-                raises=AssertionError,
+                raises=KnownDefect,
                 reason="health._hours floors a 30-minute window to '0 hours'",
             ),
         ),
@@ -547,7 +552,7 @@ def test_the_future_horizon_is_exactly_one_hour() -> None:
             timedelta(hours=1.5),
             marks=pytest.mark.xfail(
                 strict=True,
-                raises=AssertionError,
+                raises=KnownDefect,
                 reason="health._hours floors a 90-minute window to 'hour'",
             ),
         ),
@@ -566,7 +571,8 @@ def test_a_fractional_window_is_not_described_as_a_shorter_one(window: timedelta
     warnings = evaluate([_refusal(recent)], pinned_root=None, now=NOW, window=window)
     assert len(warnings) == 1 and warnings[0].startswith("1 refusal(s) recorded in the last ")
     floor_text = "0 hours" if window < timedelta(hours=1) else "hour"
-    assert _hours(window) != floor_text, _hours(window)
+    with known_defect():
+        assert _hours(window) != floor_text, _hours(window)
 
 
 @pytest.fixture
@@ -580,36 +586,39 @@ def health_state(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "raw",
+    ("raw", "error"),
     [
         pytest.param(
             "nan",
+            ValueError,
             marks=pytest.mark.xfail(
                 strict=True,
-                raises=ValueError,
+                raises=KnownDefect,
                 reason="health_cli._window passes NaN to timedelta and crashes the health check",
             ),
         ),
         pytest.param(
             "inf",
+            OverflowError,
             marks=pytest.mark.xfail(
                 strict=True,
-                raises=OverflowError,
+                raises=KnownDefect,
                 reason="health_cli._window passes inf to timedelta and crashes the health check",
             ),
         ),
         pytest.param(
             "1e10",
+            OverflowError,
             marks=pytest.mark.xfail(
                 strict=True,
-                raises=OverflowError,
+                raises=KnownDefect,
                 reason="a window past year 1 overflows `now - window` in health.evaluate",
             ),
         ),
     ],
 )
 def test_an_out_of_range_health_window_does_not_crash_the_check(
-    raw: str, health_state, monkeypatch, capsys
+    raw: str, error: type[Exception], health_state, monkeypatch, capsys
 ) -> None:
     """health_cli.py:66-69 and health.py:274. `_window` guards only `float()`;
     the values it then hands on can still raise. NaN survives `max(nan, 0.0)`
@@ -623,7 +632,8 @@ def test_an_out_of_range_health_window_does_not_crash_the_check(
     assert "1 refusal(s) recorded in the last 24 hours" in capsys.readouterr().out
 
     monkeypatch.setenv("ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS", raw)
-    assert health_cli.main([]) == 0
+    with known_defect(error):
+        assert health_cli.main([]) == 0
     assert "1 refusal(s) recorded" in capsys.readouterr().out
 
 
@@ -642,13 +652,14 @@ def _arm(seconds: int) -> None:
 def _deadline_bug(raw: str, error: type[Exception], why: str, ident: str):
     return pytest.param(
         raw,
+        error,
         id=ident,
-        marks=pytest.mark.xfail(strict=True, raises=error, reason=why),
+        marks=pytest.mark.xfail(strict=True, raises=KnownDefect, reason=why),
     )
 
 
 @pytest.mark.parametrize(
-    "raw",
+    ("raw", "error"),
     [
         _deadline_bug(
             "²",
@@ -670,7 +681,9 @@ def _deadline_bug(raw: str, error: type[Exception], why: str, ident: str):
         ),
     ],
 )
-def test_a_deadline_override_always_arms_a_real_alarm(raw: str, monkeypatch) -> None:
+def test_a_deadline_override_always_arms_a_real_alarm(
+    raw: str, error: type[Exception], monkeypatch
+) -> None:
     """cli.py:67 and :114. `raw.isdigit()` is True for '²' (int() refuses it),
     for 5000 nines (past CPython's 4300-digit int() limit), and for 2**31,
     which int() takes but `signal.alarm` refuses as too large for a C int. Each
@@ -682,8 +695,9 @@ def test_a_deadline_override_always_arms_a_real_alarm(raw: str, monkeypatch) -> 
         _arm(cli._worker_deadline())
 
     monkeypatch.setenv("ZOTERO_CAPTURE_WORKER_DEADLINE_S", raw)
-    deadline = cli._worker_deadline()
-    _arm(deadline)
+    with known_defect(error):
+        deadline = cli._worker_deadline()
+        _arm(deadline)
     assert deadline > 0
 
 
@@ -702,7 +716,7 @@ class _Exists:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="a claim stamped in the future has negative age and is held live until then",
 )
 def test_a_claim_dated_a_year_ahead_is_not_held_as_live_for_a_year(tmp_path) -> None:
@@ -740,7 +754,8 @@ def test_a_claim_dated_a_year_ahead_is_not_held_as_live_for_a_year(tmp_path) -> 
     capture._resolve_claim(
         lookup_url(db, future_url), url=future_url, db_path=db, zotero=stub, now=real_now
     )
-    assert stub.asked == ["ABCD2347"], "a claim a year in the future was trusted as in flight"
+    with known_defect():
+        assert stub.asked == ["ABCD2347"], "a claim a year in the future was trusted as in flight"
 
 
 # --- small exact conversions --------------------------------------------------

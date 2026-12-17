@@ -28,6 +28,8 @@ from pathlib import Path
 
 import pytest
 
+from conftest import KnownDefect, known_defect
+
 import zotero_capture.capture as cap
 from zotero_capture.capture import STALE_CLAIM_S, capture_message
 from zotero_capture.drain import drain, format_drain_report
@@ -320,6 +322,7 @@ def test_a_deferred_replay_leaves_the_entry_exactly_as_it_was(db: Path) -> None:
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="capture.py:450+551 enqueue_retry twice for one failed POST, so attempts=2 "
     "per failure and the drain abandons a URL after 3 tries, not RETRY_MAX_ATTEMPTS",
 )
@@ -341,7 +344,8 @@ def test_one_failed_post_counts_one_attempt_toward_abandonment(db: Path) -> None
     entries = retry_queue_entries(db)
     assert [e["url_canonical"] for e in entries] == [URL]
     assert entries[0]["seen_date"] == TODAY.isoformat()
-    assert entries[0]["attempts"] == 1, "one failed POST was counted as two attempts"
+    with known_defect():
+        assert entries[0]["attempts"] == 1, "one failed POST was counted as two attempts"
 
     # Consequence: every replay fails the same way; count POSTs to abandonment.
     now = T0
@@ -425,6 +429,7 @@ def test_a_refused_replay_is_not_reported_as_recovered(monkeypatch, tmp_path, ca
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="drain_queue.py:85-98 replays the bare URL as prose, so a queued autolink URL "
     "holding a literal '&amp;' is re-extracted as '&' and a different URL is written",
 )
@@ -443,7 +448,8 @@ def test_drain_replays_exactly_the_url_that_was_queued(monkeypatch, tmp_path) ->
     assert _run_drain_queue(monkeypatch, tmp_path, z) == 0
     assert z.posts[0][0] == OTHER
     assert lookup_url(db, OTHER) is not None
-    assert [u for u, _k in z.posts] == [OTHER, queued[0]], "a different URL was written"
+    with known_defect():
+        assert [u for u, _k in z.posts] == [OTHER, queued[0]], "a different URL was written"
     assert lookup_url(db, queued[0]) is not None
 
 
@@ -598,6 +604,7 @@ class _Trasher:
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="retire.py:296-299 drops a row_only step by (url, zotero_key='') alone, so a "
     "claim taken after planning is deleted and its POST becomes an unindexed orphan",
 )
@@ -635,7 +642,8 @@ def test_retire_does_not_delete_a_claim_taken_after_planning(tmp_path: Path) -> 
     apply_retire(steps, db_path=db, zotero=trasher, connect=_connect)
     assert trasher.trashed == []
     row = lookup_url(db, JUNK_URL)
-    assert row is not None, "retire deleted another session's live reservation"
+    with known_defect():
+        assert row is not None, "retire deleted another session's live reservation"
     assert set_zotero_key(db, JUNK_URL, "LIVE2222", pending_key="LIVE2222") is True
 
 

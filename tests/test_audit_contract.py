@@ -23,6 +23,8 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
+from conftest import KnownDefect, known_defect
+
 import zotero_capture.capture as capture_mod
 import zotero_capture.cli as cli
 import zotero_capture.registry as registry
@@ -238,6 +240,7 @@ def test_run_triage_return_codes_match_the_triage_command(tmp_path, monkeypatch,
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="run_triage on a URL whose capture is still claimed (empty zotero_key) "
     "requests GET /items/ with an empty key and crashes instead of exiting 2",
 )
@@ -266,7 +269,8 @@ def test_run_triage_on_an_unfinished_claim_sends_no_request(tmp_path):
         recorder.requests.clear()
 
         # Defect: the row exists but has no item yet. There is nothing to tag.
-        assert cli.run_triage(url=pending, db_path=db, zotero=zotero) == 2
+        with known_defect(AttributeError):
+            assert cli.run_triage(url=pending, db_path=db, zotero=zotero) == 2
     assert recorder.requests == []
 
 
@@ -391,6 +395,7 @@ def test_claim_for_returns_the_sentence_around_the_url():
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="claim_for locates the URL by bare substring search, so a URL that is a "
     "prefix of an earlier cited URL gets that earlier URL's sentence",
 )
@@ -399,11 +404,13 @@ def test_claim_for_does_not_attribute_a_longer_urls_sentence():
     message = f"Apples are covered at {longer} in depth. Bananas are covered at {short} instead."
     # Positive control: the first-cited URL gets its own sentence.
     assert claim_for(message, longer) == f"Apples are covered at {longer} in depth."
-    assert claim_for(message, short) == f"Bananas are covered at {short} instead."
+    with known_defect():
+        assert claim_for(message, short) == f"Bananas are covered at {short} instead."
 
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="capture_message records the wrong sentence for a URL whose spelling is a "
     "prefix of an earlier URL in the same message (claims.claim_for via capture)",
 )
@@ -427,7 +434,8 @@ def test_capture_records_each_urls_own_claim(tmp_path):
     assert (result.urls_new, result.claims_recorded, result.errors) == (2, 2, [])
     hits = {r["url_canonical"]: r["claim"] for r in search_claims(db, "covered at")}
     assert hits[longer] == f"Apples are covered at {longer} in depth."
-    assert hits[short] == f"Bananas are covered at {short} instead."
+    with known_defect():
+        assert hits[short] == f"Bananas are covered at {short} instead."
 
 
 def _claim(db: Path, text: str, url: str = CITED) -> None:
@@ -444,6 +452,7 @@ def _claim(db: Path, text: str, url: str = CITED) -> None:
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="search_claims passes the term into LIKE unescaped, so '_' and '%' in a "
     "search match any character instead of themselves",
 )
@@ -456,15 +465,17 @@ def test_search_claims_matches_the_term_literally(tmp_path):
     # Positive control: an ordinary term finds exactly its row.
     assert [r["claim"] for r in search_claims(db, "Growth")] == ["Growth was 100% after treatment."]
     # Docstring: "Claims whose text or URL contains `term`".
-    assert [r["claim"] for r in search_claims(db, "utm_source")] == [
-        "The flag is named utm_source in the paper."
-    ]
+    with known_defect():
+        assert [r["claim"] for r in search_claims(db, "utm_source")] == [
+            "The flag is named utm_source in the paper."
+        ]
     assert [r["claim"] for r in search_claims(db, "0%")] == ["Growth was 100% after treatment."]
     assert [r["claim"] for r in search_claims(db, "%")] == ["Growth was 100% after treatment."]
 
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="search_claims hands a negative limit to SQLite, which reads LIMIT -1 as "
     "no limit; the index's own limit rule refuses it with ValueError",
 )
@@ -478,8 +489,9 @@ def test_search_claims_refuses_a_negative_limit_like_the_rest_of_the_index(tmp_p
     # The rule sqlite_cache states for every LIMIT it builds.
     with pytest.raises(ValueError, match="limit must be >= 0"):
         retry_queue_entries(db, limit=-1)
-    with pytest.raises(ValueError, match="limit must be >= 0"):
-        search_claims(db, "trails", limit=-1)
+    with known_defect(pytest.fail.Exception):
+        with pytest.raises(ValueError, match="limit must be >= 0"):
+            search_claims(db, "trails", limit=-1)
 
 
 # --- drain: what counts as recovered ------------------------------------------
@@ -557,6 +569,7 @@ def test_a_failed_replay_keeps_its_entry_and_an_exhausted_one_is_abandoned(tmp_p
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="capture_message enqueues a failed, issued POST twice (inner BaseException "
     "handler and outer ZoteroError handler), so one failure counts as two attempts",
 )
@@ -584,7 +597,8 @@ def test_one_failed_write_counts_one_retry_attempt(tmp_path):
     # Positive control: a failed re-tag is one failure and one attempt.
     assert attempts[recurring] == 1
     # Defect: a failed POST is also one failure.
-    assert attempts[CITED] == 1
+    with known_defect():
+        assert attempts[CITED] == 1
 
 
 def test_format_drain_report_lists_each_url_under_its_outcome():
@@ -651,6 +665,7 @@ def _bound_index_with_queue(state: Path) -> Path:
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="scripts/drain_queue.py replays through capture_message without `identity`, "
     "so a drain writes into whatever library the config names, bypassing the index check",
 )
@@ -666,7 +681,8 @@ def test_drain_script_refuses_an_index_of_another_library(tmp_path, monkeypatch)
     other = tmp_path / "other"
     _bound_index_with_queue(other)
     zotero = _run_drain_script(monkeypatch, other, library_id="222", collection="COLLBBBB")
-    assert zotero.post_webpage_item.call_count == 0
+    with known_defect():
+        assert zotero.post_webpage_item.call_count == 0
 
 
 # --- doi_gate.doi_of ----------------------------------------------------------

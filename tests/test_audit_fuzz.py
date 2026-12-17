@@ -40,7 +40,7 @@ from zotero_capture import claims, delta, doi_gate, health, opjournal, registry,
 from zotero_capture import github_visibility, repair, retire, snapshot, title_fetcher
 from zotero_capture import url_processing as up
 
-from conftest import PLUGIN_ROOT, clean_env
+from conftest import clean_env, known_defect, KnownDefect, PLUGIN_ROOT
 
 # --- input generators ----------------------------------------------------------
 
@@ -387,7 +387,7 @@ def test_document_disowns_answers_every_fuzzed_base_href():
 
 @pytest.mark.xfail(
     strict=True,
-    raises=ValueError,
+    raises=KnownDefect,
     reason="repo_slug calls bare urlsplit and raises ValueError on a bracket-damaged URL "
     "instead of returning None (github_visibility.py:62)",
 )
@@ -406,7 +406,8 @@ def test_repo_slug_answers_none_for_every_bracket_damaged_url():
     damaged = [u for u in fuzz_urls(seed=3, n=2000) if up.split_url(u) is None]
     assert len(damaged) > 20, "the fuzz must reach urlsplit's refusals"
     for url in ["https://[::1", "https://[/", "https://github.com[/o/r"] + damaged:
-        assert github_visibility.repo_slug(url) is None, url
+        with known_defect(ValueError):
+            assert github_visibility.repo_slug(url) is None, url
 
 
 # --- title_fetcher: the HTML and JSON decoders ---------------------------------
@@ -472,7 +473,7 @@ def test_fetch_title_answers_a_string_for_every_fuzzed_response():
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="an inline SVG's <title> (an icon label) is stored as the page title "
     "(title_fetcher.py:458, soup.find('title'))",
 )
@@ -491,7 +492,8 @@ def test_an_svg_icon_label_is_not_the_document_title():
     assert title_of(url, html_page("<title>Real Article</title>", body_extra=svg)) == "Real Article"
     assert title_of(url, html_page("")) == url
     # The defect: the icon's label becomes the citation's title.
-    assert title_of(url, html_page("", body_extra=svg)) == url
+    with known_defect():
+        assert title_of(url, html_page("", body_extra=svg)) == url
 
 
 # Titles in scripts whose legacy encodings decode to plausible-looking Latin
@@ -508,7 +510,7 @@ _LEGACY_TITLES = (
 @pytest.mark.parametrize("charset,title", _LEGACY_TITLES, ids=[c for c, _ in _LEGACY_TITLES])
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="the charset in the HTTP Content-Type header is ignored when decoding the "
     "title, so a header-only legacy encoding is stored as mojibake (title_fetcher.py:457)",
 )
@@ -528,12 +530,13 @@ def test_a_charset_declared_only_in_the_http_header_decodes_the_title(charset, t
     assert title_of(url, meta.decode().encode(charset)) == title
     assert title_of(url, html_page(f"<title>{title}</title>")) == title
     # The defect: the header says it, and the title is mojibake.
-    assert title_of(url, body, f"text/html; charset={charset}") == title
+    with known_defect():
+        assert title_of(url, body, f"text/html; charset={charset}") == title
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="every github.com/<owner>/<repo>/... deep link (issue, PR, file) is titled with "
     "the repository's name and description (title_fetcher.py:302, unanchored path regex)",
 )
@@ -573,7 +576,8 @@ def test_a_github_deep_link_is_not_titled_as_its_repository():
         )
     # The defect: both deep links come back as the repository (one assert, so
     # neither case hides behind the other).
-    assert repo_title not in (issue, blob), (issue, blob)
+    with known_defect():
+        assert repo_title not in (issue, blob), (issue, blob)
 
 
 # --- snapshot: the hasher and its stored fingerprints ------------------------------
@@ -897,7 +901,7 @@ def test_health_log_parser_answers_every_fuzzed_log():
 @pytest.mark.parametrize("counter", ["Infinity", "-Infinity", "1e999"])
 @pytest.mark.xfail(
     strict=True,
-    raises=OverflowError,
+    raises=KnownDefect,
     reason="a capture.log counter that parses to inf raises OverflowError out of "
     "health._wrote, which catches only TypeError/ValueError (health.py:145)",
 )
@@ -913,7 +917,8 @@ def test_an_infinite_write_counter_is_unreadable_not_a_crash(counter):
     bad = json.dumps({**STALE_OK, "incident_id": "inf-1"}).replace(
         '"urls_new": 1', f'"urls_new": {counter}'
     )
-    assert health.incidents([ok, bad], pinned_root=None)[0] == STALE_OK_INCIDENT
+    with known_defect(OverflowError):
+        assert health.incidents([ok, bad], pinned_root=None)[0] == STALE_OK_INCIDENT
 
 
 def _health_check(state: Path) -> subprocess.CompletedProcess:
@@ -928,7 +933,7 @@ def _health_check(state: Path) -> subprocess.CompletedProcess:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="the SessionStart health check exits 1 with a traceback on a capture.log line "
     "whose counter is 1e999 (health.py:145, reached unguarded from health_cli._migrate_legacy)",
 )
@@ -955,7 +960,8 @@ def test_the_health_check_process_survives_an_infinite_counter(tmp_path: Path):
     )
     (bad_state / "capture.log").write_text(ok + bad + "\n")
     run = _health_check(bad_state)
-    assert run.returncode == 0, run.stderr[-300:]
+    with known_defect():
+        assert run.returncode == 0, run.stderr[-300:]
     assert "1 open integrity incident(s) [stale]" in run.stdout
 
 

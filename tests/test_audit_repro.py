@@ -29,7 +29,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from conftest import PLUGIN_ROOT, SCRIPTS_DIR, clean_env
+from conftest import clean_env, known_defect, KnownDefect, PLUGIN_ROOT, SCRIPTS_DIR
 
 import zotero_capture.capture as cap
 import zotero_capture.sqlite_cache as sqlite_cache
@@ -192,6 +192,7 @@ class _WallClock(datetime):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason=(
         "bind_identity stamps index_identity.bound_at from the wall clock, ignoring "
         "capture_message's frozen `now`, and rewrites it on every capture"
@@ -215,9 +216,10 @@ def test_identity_row_does_not_depend_on_the_wall_clock(tmp_path, monkeypatch):
         k: v for k, v in dumps[1].items() if k != "index_identity"
     }
     # The defect: same inputs, same frozen `now`, different bytes on disk.
-    assert identity_rows[0] == identity_rows[1], (
-        f"bound_at followed the wall clock: {identity_rows[0][0][5]} vs {identity_rows[1][0][5]}"
-    )
+    with known_defect():
+        assert identity_rows[0] == identity_rows[1], (
+            f"bound_at followed the wall clock: {identity_rows[0][0][5]} vs {identity_rows[1][0][5]}"
+        )
 
 
 # --- order of sightings ---------------------------------------------------------
@@ -323,6 +325,7 @@ def _post_fails_for_beta() -> MagicMock:
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason=(
         "capture stamps retry_queue.first_failed/last_failed with the clock read at "
         "message start, not at the failure, so a failure predates its own claim"
@@ -338,14 +341,16 @@ def test_retry_queue_failure_time_is_read_when_the_failure_happens(tmp_path, mon
     assert claim["claimed_at"] == (t0 + timedelta(seconds=100)).isoformat()
     (entry,) = retry_queue_entries(db)
     # The defect: the POST that failed went out after its claim was taken.
-    assert entry["first_failed"] >= claim["claimed_at"], (
-        f"first_failed {entry['first_failed']} is earlier than the claim it failed "
-        f"under ({claim['claimed_at']})"
-    )
+    with known_defect():
+        assert entry["first_failed"] >= claim["claimed_at"], (
+            f"first_failed {entry['first_failed']} is earlier than the claim it failed "
+            f"under ({claim['claimed_at']})"
+        )
 
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason=(
         "one failed POST is enqueued twice (inner 'issued' handler, then the "
         "ZoteroError handler), so retry_queue.attempts starts at 2, not 1"
@@ -361,7 +366,8 @@ def test_one_failed_post_counts_one_attempt(tmp_path, monkeypatch):
     assert entry["last_error"] == "POST /items failed: 503 upstream"
     # The defect: one failure, two attempts. RETRY_MAX_ATTEMPTS is 5, so the
     # drain abandons after three real tries, not five.
-    assert entry["attempts"] == 1, f"one failure counted {entry['attempts']} attempts"
+    with known_defect():
+        assert entry["attempts"] == 1, f"one failure counted {entry['attempts']} attempts"
 
 
 # --- the operation journal, written by real processes ---------------------------
