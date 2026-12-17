@@ -481,6 +481,43 @@ unfixed module by a test before anything was changed.
 - **`--limit` past 2^63-1 raised `sqlite3.IntegrityError`** ("datatype
   mismatch"); it is now a `ValueError`, like a negative limit.
 
+### `zotero_client`: an item key could write outside `/items/`, and four other edge inputs
+
+Each reproduced against a mocked Zotero before anything was changed
+(`tests/test_zotero_client_edges.py`).
+
+- **An item key was a path, not a path segment.** Keys were interpolated raw
+  into the request URL and httpx resolves `..`, so `trash_item` given
+  `../../collections/X` PATCHed `deleted: 1` onto a collection and reported
+  success, and a `delete_item` key from a corrupt index row could have DELETEd
+  the API key. A key with a separator, dot-segment, query, escape or whitespace
+  now sends nothing and is answered as a key the library does not hold
+  (writers return False, `item_exists` False, `add_tags` raises `ItemGone`), so
+  a bulk pass skips that row and carries on.
+- **`limit` above 100 truncated a listing.** Zotero serves at most 100 items a
+  page, and a page shorter than the `limit` asked for was read as the end, so
+  `iter_collection_items(limit=150)` stopped after 100. The request is now
+  capped at 100. `limit` below 1, which re-requested one page forever, and
+  `attempts` below 1, which crashed with `UnboundLocalError` or the
+  "unreachable" `AssertionError`, are now `ValueError`.
+- **A stale `title:unresolved` tag beside a real title was never removed by
+  backfill.** The tag was dropped only when the same call also added a new tag,
+  and backfill adds none, so every pass re-selected the item and counted it
+  unresolved. It is now removed whenever it is the only change.
+- **`title_is_unresolved` compared a stripped title with an unstripped url**,
+  so a url-shaped title was neither unresolved nor real when whitespace
+  surrounded the stored url, and backfill skipped it.
+- **A 200 that was not the documented JSON raised `JSONDecodeError`,
+  `AttributeError` or `TypeError`**, or, for an object where a page belongs,
+  was yielded key by key as if each key were an item. It is now `ZoteroError`,
+  which capture queues for retry. `post_webpage_item` no longer raises
+  `ValueError` on a url `urlsplit` cannot parse (`https://[::1`); its
+  `websiteTitle` is left empty instead.
+- **Stamping a content hash rewrote the user's own `extra` notes.** `extra`
+  was split with `splitlines()` and rejoined with `\n`, so a note with a CRLF
+  ending, a form feed or U+2028 came back changed. It is now split on `\n`
+  alone and every other line is returned as it was.
+
 ## 0.66.0 — 2026-11-15
 
 ### The lock kept a soupsieve with four advisories for Pythons this project still claimed; the floor is now 3.11.5
