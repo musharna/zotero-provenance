@@ -672,30 +672,25 @@ def test_drain_script_refuses_an_index_of_another_library(tmp_path, monkeypatch)
 # --- doi_gate.doi_of ----------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="doi_of matches the preprint host with a bare endswith, so any host ending "
-    "in 'biorxiv.org'/'medrxiv.org' (e.g. evilbiorxiv.org) has its path sent as a DOI",
-)
 def test_doi_of_reads_only_the_named_preprint_hosts():
+    """A host merely ending in 'biorxiv.org'/'medrxiv.org' (evilbiorxiv.org) is not
+    a preprint server, so its path is never sent as a DOI."""
     path = "/content/10.1101/2020.01.01.900001v1"
-    # Positive controls: the real hosts and their subdomains.
-    assert doi_of(f"https://www.biorxiv.org{path}") == "10.1101/2020.01.01.900001v1"
-    assert doi_of(f"https://biorxiv.org{path}") == "10.1101/2020.01.01.900001v1"
-    assert doi_of(f"https://www.medrxiv.org{path}") == "10.1101/2020.01.01.900001v1"
+    # Positive controls: the real hosts and their subdomains. The `v1` is the
+    # preprint's version, not part of its DOI (the versioned form 404s at doi.org).
+    assert doi_of(f"https://www.biorxiv.org{path}") == "10.1101/2020.01.01.900001"
+    assert doi_of(f"https://biorxiv.org{path}") == "10.1101/2020.01.01.900001"
+    assert doi_of(f"https://www.medrxiv.org{path}") == "10.1101/2020.01.01.900001"
     assert doi_of(f"https://evilbiorxiv.org{path}") is None
     assert doi_of(f"https://notmedrxiv.org{path}") is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="doi_of keeps a doi.org URL's query string as part of the DOI "
-    "('?download=true' is sent to ghostcite), unlike the preprint branch",
-)
 def test_doi_of_a_doi_org_url_excludes_its_query():
+    """A doi.org URL's query string ('?download=true') is not part of the DOI sent
+    to ghostcite, as it never was on the preprint branch."""
     assert doi_of("https://doi.org/10.1234/abc") == "10.1234/abc"
     assert doi_of("https://www.biorxiv.org/content/10.1101/2020.01.01.900001v1?x=1") == (
-        "10.1101/2020.01.01.900001v1"
+        "10.1101/2020.01.01.900001"
     )
     assert doi_of("https://doi.org/10.1234/abc?download=true") == "10.1234/abc"
 
