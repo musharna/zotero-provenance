@@ -539,24 +539,8 @@ def test_the_future_horizon_is_exactly_one_hour() -> None:
 
 @pytest.mark.parametrize(
     "window",
-    [
-        pytest.param(
-            timedelta(minutes=30),
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="health._hours floors a 30-minute window to '0 hours'",
-            ),
-        ),
-        pytest.param(
-            timedelta(hours=1.5),
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="health._hours floors a 90-minute window to 'hour'",
-            ),
-        ),
-    ],
+    [timedelta(minutes=30), timedelta(hours=1.5)],
+    ids=["window0", "window1"],
 )
 def test_a_fractional_window_is_not_described_as_a_shorter_one(window: timedelta) -> None:
     """health.py:381. ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS is parsed as a float, so
@@ -571,8 +555,7 @@ def test_a_fractional_window_is_not_described_as_a_shorter_one(window: timedelta
     warnings = evaluate([_refusal(recent)], pinned_root=None, now=NOW, window=window)
     assert len(warnings) == 1 and warnings[0].startswith("1 refusal(s) recorded in the last ")
     floor_text = "0 hours" if window < timedelta(hours=1) else "hour"
-    with known_defect():
-        assert _hours(window) != floor_text, _hours(window)
+    assert _hours(window) != floor_text, _hours(window)
 
 
 @pytest.fixture
@@ -606,15 +589,7 @@ def health_state(tmp_path, monkeypatch):
                 reason="health_cli._window passes inf to timedelta and crashes the health check",
             ),
         ),
-        pytest.param(
-            "1e10",
-            OverflowError,
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="a window past year 1 overflows `now - window` in health.evaluate",
-            ),
-        ),
+        pytest.param("1e10", OverflowError),
     ],
 )
 def test_an_out_of_range_health_window_does_not_crash_the_check(
@@ -624,8 +599,9 @@ def test_an_out_of_range_health_window_does_not_crash_the_check(
     the values it then hands on can still raise. NaN survives `max(nan, 0.0)`
     and `timedelta(hours=nan)` raises ValueError; inf raises OverflowError; and
     1e10 hours is a valid timedelta whose subtraction from now leaves year 1,
-    so `evaluate` raises. The SessionStart hook then prints a traceback and
-    exits 3 instead of reporting the refusal in the log."""
+    so `evaluate` raised (since fixed; that case is now an ordinary check). The
+    SessionStart hook then prints a traceback and exits 3 instead of reporting
+    the refusal in the log."""
     # Positive control: an ordinary value reports the refusal and exits 0.
     monkeypatch.setenv("ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS", "24")
     assert health_cli.main([]) == 0

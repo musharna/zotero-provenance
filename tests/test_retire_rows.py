@@ -233,11 +233,14 @@ def test_read_rows_returns_the_columns_the_planner_needs(tmp_path: Path) -> None
 
 
 def test_apply_closes_every_connection_it_opens(tmp_path: Path, monkeypatch, _creds) -> None:
-    """`apply_retire` opens two connections per row with `with connect(...)`.
+    """`apply_retire` opens two connections per row from the factory it is given.
 
-    A sqlite3 connection's `with` commits; it does not close. The factory this
-    script passed returned a bare connection, so every row left two open
-    handles behind for the garbage collector, each a ResourceWarning on 3.13.
+    A sqlite3 connection's `with` commits; it does not close. Every row once
+    left two open handles behind for the garbage collector, each a
+    ResourceWarning on 3.13. apply_retire now closes each one itself, so this
+    holds whatever closing this script's factory does or does not do; the
+    planned rows being gone is the positive control that the close did not
+    cost the commit.
     """
     db = _db(tmp_path)
     _bind(db)
@@ -270,19 +273,6 @@ def test_apply_closes_every_connection_it_opens(tmp_path: Path, monkeypatch, _cr
 
     left_open = [c for c in opened if is_open(c)]
     assert left_open == [], f"{len(left_open)} of {len(opened)} connections were never closed"
-
-
-def test_the_apply_connection_still_commits(tmp_path: Path) -> None:
-    """Positive control: closing must not cost the write it wraps."""
-    db = _db(tmp_path)
-    _insert(db, TEMPLATE, "K1")
-
-    with retire_rows._connection(db) as conn:
-        conn.execute("DELETE FROM url_index WHERE url_canonical = ?", (TEMPLATE,))
-        assert conn.execute("SELECT COUNT(*) FROM url_index").fetchone()[0] == 0
-    with pytest.raises(sqlite3.ProgrammingError):
-        conn.execute("SELECT 1")
-    assert _urls(db) == []
 
 
 def test_one_failing_trash_does_not_stop_the_rest(tmp_path: Path, monkeypatch, capsys, _creds):

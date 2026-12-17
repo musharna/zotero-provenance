@@ -602,12 +602,6 @@ class _Trasher:
         return True
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="retire.py:296-299 drops a row_only step by (url, zotero_key='') alone, so a "
-    "claim taken after planning is deleted and its POST becomes an unindexed orphan",
-)
 def test_retire_does_not_delete_a_claim_taken_after_planning(tmp_path: Path) -> None:
     # Positive control: a legacy keyless row with no claim is dropped.
     control = tmp_path / "control.db"
@@ -642,8 +636,7 @@ def test_retire_does_not_delete_a_claim_taken_after_planning(tmp_path: Path) -> 
     apply_retire(steps, db_path=db, zotero=trasher, connect=_connect)
     assert trasher.trashed == []
     row = lookup_url(db, JUNK_URL)
-    with known_defect():
-        assert row is not None, "retire deleted another session's live reservation"
+    assert row is not None, "retire deleted another session's live reservation"
     assert set_zotero_key(db, JUNK_URL, "LIVE2222", pending_key="LIVE2222") is True
 
 

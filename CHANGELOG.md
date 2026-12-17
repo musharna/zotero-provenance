@@ -99,6 +99,34 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### One malformed log line silenced the whole health check
+
+Each of these reproduced on 0.66.0 through the real SessionStart hook, which
+printed only "the health check itself failed". Every other fault in the same log,
+open incidents and refusals included, went unreported until the line was removed.
+
+- **A line nested past Python's recursion limit** raised `RecursionError` out of
+  the JSON parse. It now counts as one unreadable line.
+- **A count written as `Infinity`** (valid to `json.loads`) raised
+  `OverflowError` out of the incident listing. Each count is now read on its own,
+  so an unreadable or negative `urls_new` no longer hides or cancels a positive
+  `urls_recurring`.
+- **A capture record whose `url` or `incident_id` was not a string** crashed the
+  legacy import (SQLite will not bind a dict) or `incident_keys` (a list is
+  unhashable). Ids are now always strings, and a `url` that is not a string is
+  dropped.
+- **`ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS=1e9`** overflowed `now - window`. A window
+  that reaches past the calendar now covers every record.
+
+Two wrong answers that did not crash are also fixed:
+
+- **The window was labelled in whole hours only**, so 0.5 read "in the last 0
+  hours" and 1.5 read "in the last hour". It now reads "30 minutes" and "1.5 hours".
+- **A log holding only a torn first append**, which is what you see when the
+  writer is part-way through its very first record, was reported as a log that
+  "cannot be assessed". The torn final line was already exempt once the log held
+  a record, and it is now exempt in this case too.
+
 ### A page served at an address with a user name read as a bot wall
 
 `site_of`, which decides whether a page's `<base href>` points somewhere else
@@ -480,6 +508,104 @@ unfixed module by a test before anything was changed.
   attempt; the connection is now closed when opening fails.
 - **`--limit` past 2^63-1 raised `sqlite3.IntegrityError`** ("datatype
   mismatch"); it is now a `ValueError`, like a negative limit.
+
+### `snapshot_pages.py`: three arguments it could not honour, and a probe the pacer never saw
+
+All four reproduced on 0.66.0 before anything was changed, by driving `main()`
+end to end with only the Zotero client faked.
+
+- **`--max-bytes 0` stamped sha256("") onto every item as its provenance.** It
+  read nothing, called that a truncated hash, and wrote it to Zotero and the
+  index, where a row with a hash is never hashed again. A negative cap hashed all
+  but the last N bytes of the first chunk and recorded a negative span. The CLI
+  now refuses any cap below 1, on `--verify` too.
+- **`--sleep -1`, `nan`, `inf` or `1e20` crashed the run at its first corroborated
+  404.** The pacer read the first three as "no delay"; the 404 probe's
+  `time.sleep` raised, and the loop died with every later row unread and the
+  report unprinted. `time.sleep` also overflows on a finite delay past ~9.2e9 s,
+  and the pacer overflowed on less than that under a host's backoff, leaving that
+  row unread while the run reported success. Any delay outside 0 to
+  `threading.TIMEOUT_MAX` minus the largest backoff (about 292 years) is refused
+  at parse time now; every delay that could ever be kept is still accepted.
+- **The request after a 404 probe went out with no gap.** The probe slept before
+  it was sent, but the engine's pacer never saw it, so the next row on that host
+  went out as soon as the probe returned. Every request the CLI sends now goes
+  through one per-host pacer.
+- **`--only-host ""` (an unset `$HOST`) was a ValueError traceback**, raised after
+  both clients were built. It is now a usage error (exit 2) and sends nothing.
+
+### `retire --apply` now removes and records only the row it planned
+
+The plan is a snapshot and the apply makes one Zotero round trip per step, so
+the index can change under a step before it runs. Three ways it went wrong,
+each reproduced against the unchanged module before the fix:
+
+- **A capture's live reservation could be deleted.** A row planned with no key
+  was re-checked only as "key is still empty", and a claim capture takes between
+  reserving a URL and its POST returning also has an empty key. If the planned
+  row was dropped and the URL re-reserved before the apply reached it, the
+  claim went instead, and the item the POST then created had nothing in the
+  index pointing at it. An empty-key row is now removed only while it still
+  holds no claim, the same line the planner draws.
+- **The retire journal could record a row the run never removed.** The journal
+  read selected by URL alone, so a row another session had replaced since the
+  plan was written to `*.retired.jsonl` as retired, with its new owner's queued
+  sightings. It now records only the planned row (or `null` when that row is
+  gone).
+- **A sighting queued during the trash call was deleted without being
+  recorded.** Queued tags were read for the journal before the trash and
+  deleted by URL after it. Only the tags the journal holds are deleted now;
+  a later one stays queued against the URL instead of vanishing.
+
+Each step's two index connections are also closed now; they were left for the
+garbage collector, which Python 3.13 reports as a `ResourceWarning`.
+
+The summary line's counts now say what happened to each step, once.
+`trashed` and `rows dropped without an item` were counted when Zotero
+answered, before the row was dropped. So a step whose row had been replaced or
+claimed since the plan, which the fixes above now leave alone, was still
+reported as completed, and a drop that raised counted one step as both
+trashed and failed. A step now counts as `trashed` or `row_only` only once its
+row is gone, and otherwise as `skipped` or `failed`, matching the operation
+journal. An item trashed for a step whose row was then refused is named in the
+log.
+
+### `zotero_client`: an item key could write outside `/items/`, and four other edge inputs
+
+Each reproduced against a mocked Zotero before anything was changed
+(`tests/test_zotero_client_edges.py`).
+
+- **An item key was a path, not a path segment.** Keys were interpolated raw
+  into the request URL and httpx resolves `..`, so `trash_item` given
+  `../../collections/X` PATCHed `deleted: 1` onto a collection and reported
+  success, and a `delete_item` key from a corrupt index row could have DELETEd
+  the API key. A key with a separator, dot-segment, query, escape or whitespace
+  now sends nothing and is answered as a key the library does not hold
+  (writers return False, `item_exists` False, `add_tags` raises `ItemGone`), so
+  a bulk pass skips that row and carries on.
+- **`limit` above 100 truncated a listing.** Zotero serves at most 100 items a
+  page, and a page shorter than the `limit` asked for was read as the end, so
+  `iter_collection_items(limit=150)` stopped after 100. The request is now
+  capped at 100. `limit` below 1, which re-requested one page forever, and
+  `attempts` below 1, which crashed with `UnboundLocalError` or the
+  "unreachable" `AssertionError`, are now `ValueError`.
+- **A stale `title:unresolved` tag beside a real title was never removed by
+  backfill.** The tag was dropped only when the same call also added a new tag,
+  and backfill adds none, so every pass re-selected the item and counted it
+  unresolved. It is now removed whenever it is the only change.
+- **`title_is_unresolved` compared a stripped title with an unstripped url**,
+  so a url-shaped title was neither unresolved nor real when whitespace
+  surrounded the stored url, and backfill skipped it.
+- **A 200 that was not the documented JSON raised `JSONDecodeError`,
+  `AttributeError` or `TypeError`**, or, for an object where a page belongs,
+  was yielded key by key as if each key were an item. It is now `ZoteroError`,
+  which capture queues for retry. `post_webpage_item` no longer raises
+  `ValueError` on a url `urlsplit` cannot parse (`https://[::1`); its
+  `websiteTitle` is left empty instead.
+- **Stamping a content hash rewrote the user's own `extra` notes.** `extra`
+  was split with `splitlines()` and rejoined with `\n`, so a note with a CRLF
+  ending, a form feed or U+2028 came back changed. It is now split on `\n`
+  alone and every other line is returned as it was.
 
 ### `github_visibility`: a dead link "corroborated" by the token's own account
 
