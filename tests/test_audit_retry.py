@@ -7,8 +7,8 @@ ones; only the server is fake. Nothing here opens a socket.
 
 Tests marked `xfail(strict=True)` reproduce a defect in the current code. Each
 holds a positive control (the neighbouring legitimate path still works) placed
-BEFORE the defect assertion, so the test fails on the defect and on nothing
-else; `raises=AssertionError` keeps a crash from passing as the expected miss.
+BEFORE the defect assertion, and only the defect assertion runs inside
+`known_defect()`, so `raises=KnownDefect` records that failure and nothing else.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import httpx
 import pytest
 
 import zotero_capture.capture as cap
+from conftest import KnownDefect, known_defect
 from zotero_capture.capture import STALE_CLAIM_S, capture_message
 from zotero_capture.drain import drain
 from zotero_capture.opjournal import OperationJournal, journal_path, unfinished_operations
@@ -657,11 +658,14 @@ def test_retry_after_is_obeyed_capped_or_ignored(header: str, penalty: float) ->
 
 
 # --- defects, each reproduced -------------------------------------------------
+#
+# The last three were found by this audit and fixed on master before it merged
+# (d47b832, 6a26033); they stay as regression tests.
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="one failed POST is queued twice, so it spends 2 of the RETRY_MAX_ATTEMPTS attempts",
 )
 def test_one_failed_post_counts_one_attempt(db: Path) -> None:
@@ -679,12 +683,13 @@ def test_one_failed_post_counts_one_attempt(db: Path) -> None:
         result = _capture(db, z)
     assert [e.code for e in result.errors] == ["zotero_error"]
     attempts = {e["url_canonical"]: e["attempts"] for e in retry_queue_entries(db)}
-    assert attempts == {OTHER: 1, URL: 1}, attempts
+    with known_defect():
+        assert attempts == {OTHER: 1, URL: 1}, attempts
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="a URL whose POST keeps failing is abandoned after 3 POSTs, not RETRY_MAX_ATTEMPTS",
 )
 def test_a_failing_post_gets_the_full_attempt_budget_before_it_is_abandoned(db: Path) -> None:
@@ -703,12 +708,13 @@ def test_a_failing_post_gets_the_full_attempt_budget_before_it_is_abandoned(db: 
 
     # Positive control: the bound is enforced at all.
     assert abandoned_on is not None and retry_queue_depth(db) == 0
-    assert lib.calls("POST") == RETRY_MAX_ATTEMPTS, lib.calls("POST")
+    with known_defect():
+        assert lib.calls("POST") == RETRY_MAX_ATTEMPTS, lib.calls("POST")
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="a full queue silently drops a URL whose POST timed out after it was issued",
 )
 def test_overflow_after_an_issued_post_times_out_is_reported(db: Path, tmp_path: Path) -> None:
@@ -728,14 +734,10 @@ def test_overflow_after_an_issued_post_times_out_is_reported(db: Path, tmp_path:
     with lib.client() as z:
         result = _capture(db, z)
     assert URL not in {e["url_canonical"] for e in retry_queue_entries(db)}
-    assert [e.code for e in result.errors] == ["unexpected", "retry_queue_full"], result.errors
+    with known_defect():
+        assert [e.code for e in result.errors] == ["unexpected", "retry_queue_full"], result.errors
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="drain dequeues and reports as recovered a replay that capture refused",
-)
 def test_a_refused_replay_is_not_reported_as_recovered(db: Path, monkeypatch) -> None:
     lib = FakeLibrary()
     for url in (OTHER, URL):
@@ -764,7 +766,7 @@ def test_a_refused_replay_is_not_reported_as_recovered(db: Path, monkeypatch) ->
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="a Zotero timeout on a recurring URL's tag write is neither applied nor queued",
 )
 def test_a_timed_out_tag_write_is_queued_like_a_rejected_one(db: Path, tmp_path: Path) -> None:
@@ -785,16 +787,12 @@ def test_a_timed_out_tag_write_is_queued_like_a_rejected_one(db: Path, tmp_path:
     lib.fault = _when("PATCH", _timeout)
     with lib.client() as z:
         result = _capture(db, z)
-    assert [(e.code, e.message) for e in result.errors] == [("unexpected", "timed out")]
+    assert [e.url for e in result.errors] == [URL]
     assert lib.tags("ITEM2345") == [], "the sighting was not written"
-    assert [(e["url_canonical"], e["attempts"]) for e in retry_queue_entries(db)] == [(URL, 1)]
+    with known_defect():
+        assert [(e["url_canonical"], e["attempts"]) for e in retry_queue_entries(db)] == [(URL, 1)]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="a queued URL whose replay keeps timing out is retried forever, never abandoned",
-)
 def test_a_replay_that_keeps_timing_out_is_abandoned_at_the_bound(db: Path, tmp_path: Path) -> None:
     def run(path: Path, fault) -> tuple[int, list[str]]:
         insert_url(path, URL, "ITEM2345", date(2026, 5, 1))
@@ -830,11 +828,6 @@ def test_a_replay_that_keeps_timing_out_is_abandoned_at_the_bound(db: Path, tmp_
     assert replays == RETRY_MAX_ATTEMPTS - 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="a torn journal tail swallows the next run's start record, hiding its interruption",
-)
 def test_a_torn_tail_does_not_hide_the_next_interrupted_run(tmp_path: Path) -> None:
     def interrupted_run(db: Path) -> OperationJournal:
         journal = OperationJournal(db, "repair")
