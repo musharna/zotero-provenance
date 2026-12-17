@@ -99,6 +99,34 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### One malformed log line silenced the whole health check
+
+Each of these reproduced on 0.66.0 through the real SessionStart hook, which
+printed only "the health check itself failed". Every other fault in the same log,
+open incidents and refusals included, went unreported until the line was removed.
+
+- **A line nested past Python's recursion limit** raised `RecursionError` out of
+  the JSON parse. It now counts as one unreadable line.
+- **A count written as `Infinity`** (valid to `json.loads`) raised
+  `OverflowError` out of the incident listing. Each count is now read on its own,
+  so an unreadable or negative `urls_new` no longer hides or cancels a positive
+  `urls_recurring`.
+- **A capture record whose `url` or `incident_id` was not a string** crashed the
+  legacy import (SQLite will not bind a dict) or `incident_keys` (a list is
+  unhashable). Ids are now always strings, and a `url` that is not a string is
+  dropped.
+- **`ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS=1e9`** overflowed `now - window`. A window
+  that reaches past the calendar now covers every record.
+
+Two wrong answers that did not crash are also fixed:
+
+- **The window was labelled in whole hours only**, so 0.5 read "in the last 0
+  hours" and 1.5 read "in the last hour". It now reads "30 minutes" and "1.5 hours".
+- **A log holding only a torn first append**, which is what you see when the
+  writer is part-way through its very first record, was reported as a log that
+  "cannot be assessed". The torn final line was already exempt once the log held
+  a record, and it is now exempt in this case too.
+
 ### A page served at an address with a user name read as a bot wall
 
 `site_of`, which decides whether a page's `<base href>` points somewhere else
