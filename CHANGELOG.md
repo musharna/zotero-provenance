@@ -99,6 +99,22 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### A page served at an address with a user name read as a bot wall
+
+`site_of`, which decides whether a page's `<base href>` points somewhere else
+(the sign of a bot challenge served with HTTP 200), took the site from the whole
+authority cut at its first colon rather than from the host. For an address like
+`https://user:pw@fixturehost.org/x/` the site was `user`, so the page's own
+same-site `<base href>` read as foreign and the page was treated as a refusal:
+not hashed, not titled. Every IPv6 literal was cut to its first group, so two
+different IPv6 hosts looked like one site. It now reads the host.
+
+Found when the fuzz test for `document_disowns` was made able to fail: it had
+checked only that the answer was one of the two values the function can return,
+which held with the comparison inverted. It now checks each of 1,500 fuzzed
+`<base href>` values against a separately written rule
+(`tests/test_audit_fuzz.py`).
+
 ### `backfill_titles.py` lost finished work, crashed on one bad URL, and miscounted
 
 Each one reproduced against the unfixed module before anything was changed
