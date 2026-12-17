@@ -9,9 +9,11 @@ what it was asked; the scripts' `load_config` and `build_client` are replaced so
 no credential is read and no library can be written. sqlite indexes, ledgers and
 journals are real, under `tmp_path`, because the reports read them.
 
-Tests marked `xfail(strict=True)` reproduce a defect in the rendered output.
-Each one names it; strict means the test turns red the moment the defect is
-fixed, so the marker cannot outlive the bug.
+Tests marked `xfail(strict=True, raises=KnownDefect)` reproduce a defect in the
+rendered output. Each one names it, and only the assertion that shows it runs
+inside `known_defect()` (conftest.py), so a broken control fails the run
+instead of passing as the known bug. Strict means the test turns red the moment
+the defect is fixed, so the marker cannot outlive the bug.
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import PLUGIN_ROOT, clean_env
+from conftest import PLUGIN_ROOT, KnownDefect, clean_env, known_defect
 from zotero_capture import health_cli
 from zotero_capture.claims import format_claims, record_claim, search_claims
 from zotero_capture.config import Config
@@ -238,6 +240,7 @@ def test_source_delta_cli_golden(monkeypatch, tmp_path, capsys):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="source_delta: 'Prior runs in window' lists sightings older than --since",
 )
 def test_source_delta_header_counts_only_runs_inside_the_window(monkeypatch, tmp_path, capsys):
@@ -250,7 +253,8 @@ def test_source_delta_header_counts_only_runs_inside_the_window(monkeypatch, tmp
     assert rc == 0
     assert "`https://x.example/a`" in out  # control: the item seen today is reported
     # 2026-01-10 is 339 days before the run, far outside a 90-day window.
-    assert "**Prior runs in window:** 0 (none)" in out, out
+    with known_defect():
+        assert "**Prior runs in window:** 0 (none)" in out, out
 
 
 # -------------------------------------------------------------------------- prune
@@ -384,6 +388,7 @@ def test_drain_report_golden_applied(tmp_path):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="drain dry run says abandoned entries 'are no longer queued' but removes nothing",
 )
 def test_drain_dry_run_does_not_claim_entries_were_removed(tmp_path):
@@ -402,7 +407,8 @@ def test_drain_dry_run_does_not_claim_entries_were_removed(tmp_path):
     assert retry_queue_depth(db) == 2  # control: the dry run removed nothing
     assert "  would abandon: https://dead.example/c" in lines
     body = "\n".join(lines)
-    assert "no longer queued" not in body, body
+    with known_defect():
+        assert "no longer queued" not in body, body
 
 
 def test_drain_queue_cli_dry_run_golden(monkeypatch, tmp_path, capsys):
@@ -492,6 +498,7 @@ def test_snapshot_report_golden():
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="snapshot report prints the partial-hash count as a subset of 'unreachable'",
 )
 def test_snapshot_report_partial_count_sits_under_hashed():
@@ -512,7 +519,8 @@ def test_snapshot_report_partial_count_sits_under_hashed():
     lines = format_snapshot_report(result, dry_run=False)
     assert "  partial: https://big.example/a  (hashed to the cap; the tail is not covered)" in lines
     hashed_at = lines.index("hashed        : 1")
-    assert lines[hashed_at + 1] == "  of those partial: 1", lines
+    with known_defect():
+        assert lines[hashed_at + 1] == "  of those partial: 1", lines
 
 
 def test_verify_report_golden():
@@ -684,6 +692,7 @@ def test_health_sub_hour_window_is_named_truthfully():
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="health: the incident-kind summary omits kinds past the first five incidents",
 )
 def test_health_ledger_kinds_cover_every_open_incident(tmp_path):
@@ -701,7 +710,8 @@ def test_health_ledger_kinds_cover_every_open_incident(tmp_path):
     )
     assert warning.startswith("6 open integrity incident(s) [")
     assert "inc-1, inc-2, inc-3, inc-4, inc-5 (+1 more)" in warning
-    assert "unverified" in warning, warning
+    with known_defect():
+        assert "unverified" in warning, warning
 
 
 # --------------------------------------------------------------------- health CLI
@@ -790,6 +800,7 @@ def test_health_cli_session_banner_golden(monkeypatch, capsys, tmp_path):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="health CLI prints 'last touched None' for a run killed before its first step",
 )
 def test_health_cli_unfinished_run_with_no_steps_names_no_none(monkeypatch, capsys, tmp_path):
@@ -804,7 +815,8 @@ def test_health_cli_unfinished_run_with_no_steps_names_no_none(monkeypatch, caps
     rc, out, _ = _health(monkeypatch, capsys, tmp_path)
     assert rc == 0
     assert "  - a `prune` run started 2026-12-14T09:00:00+0000 never finished (0 step(s)" in out
-    assert "None" not in out, out
+    with known_defect():
+        assert "None" not in out, out
 
 
 def test_health_cli_real_process_golden(tmp_path):
@@ -909,6 +921,7 @@ def test_claims_cli_empty_index_golden(monkeypatch, tmp_path, capsys):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="show_claims --search treats % and _ as SQL LIKE wildcards, not text",
 )
 def test_claims_search_is_a_substring_match(monkeypatch, tmp_path, capsys):
@@ -926,12 +939,13 @@ def test_claims_search_is_a_substring_match(monkeypatch, tmp_path, capsys):
 
     monkeypatch.setattr(sys, "argv", ["show_claims.py", "--search", "50%"])
     assert show_claims.main() == 0
-    assert capsys.readouterr().out == (
-        "https://a.example/r\n"
-        "  2026-12-03 (x2)  [proj] Rates rose 50% in 2020 https://a.example/r\n"
-        "\n"
-        "1 claim(s) matching '50%'\n"
-    )
+    with known_defect():
+        assert capsys.readouterr().out == (
+            "https://a.example/r\n"
+            "  2026-12-03 (x2)  [proj] Rates rose 50% in 2020 https://a.example/r\n"
+            "\n"
+            "1 claim(s) matching '50%'\n"
+        )
 
 
 # -------------------------------------------------------------- retire and repair
