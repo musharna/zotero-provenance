@@ -877,10 +877,6 @@ def test_a_replay_that_raises_is_still_failing_and_stays_queued(db, caplog):
     assert (result.recovered_urls, retry_queue_depth(db)) == ([URL], 0)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="drain.py dequeues any replay with no errors or deferrals, so a refused capture (stale root) is reported 'recovered' and the entry dropped",
-)
 def test_a_refused_replay_is_not_reported_as_recovered(db, monkeypatch):
     """capture_message returns a refusal with an EMPTY errors list -- that is
     what `refused` is for -- and drain() only looks at errors and

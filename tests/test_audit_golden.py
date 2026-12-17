@@ -667,10 +667,6 @@ def test_health_unreadable_log_golden():
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="health: a sub-hour window is reported as 'in the last 0 hours'",
-)
 def test_health_sub_hour_window_is_named_truthfully():
     """health.py:380-382 floors the window to whole hours. The README documents
     ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS and health_cli._window (health_cli.py:63)

@@ -527,12 +527,6 @@ def _evaluate(lines: list[str]) -> list[str]:
     return health.evaluate(lines, pinned_root=None, now=NOW, window=timedelta(hours=24))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=RecursionError,
-    reason="health._each catches only ValueError/TypeError, so one deeply nested log line "
-    "raises RecursionError and blinds the whole health check",
-)
 def test_one_deeply_nested_log_line_does_not_blind_the_health_check():
     baseline = _evaluate(_health_lines("not json at all"))
     # Positive control: both refusals are reported around an ordinary bad line.
@@ -541,12 +535,6 @@ def test_one_deeply_nested_log_line_does_not_blind_the_health_check():
     assert _on_a_bounded_stack(lambda: _evaluate(_health_lines(DEEP_JSON))) == baseline
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="the health CLI exits 3 with a RecursionError traceback, reporting nothing, "
-    "when capture.log holds one deeply nested line",
-)
 def test_the_health_cli_reports_refusals_around_a_deeply_nested_line(tmp_path):
     state = tmp_path / "state"
     state.mkdir()
@@ -571,9 +559,8 @@ def test_the_health_cli_reports_refusals_around_a_deeply_nested_line(tmp_path):
     assert "2 refusal(s) recorded" in control.stdout
     deep = run(DEEP_JSON)
     reported = "2 refusal(s) recorded" in deep.stdout
-    defect_unless(
-        (deep.returncode, reported) == (0, True),
-        f"exit {deep.returncode}: {deep.stderr.splitlines()[-1:]}",
+    assert (deep.returncode, reported) == (0, True), (
+        f"exit {deep.returncode}: {deep.stderr.splitlines()[-1:]}"
     )
 
 
@@ -582,12 +569,6 @@ def _journal_line(event: str, op: str, **extra) -> str:
     return json.dumps({**record, **extra}) + "\n"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=RecursionError,
-    reason="opjournal.read_events catches only ValueError, so one deeply nested journal line "
-    "raises RecursionError out of unfinished_operations (and the health check)",
-)
 def test_a_deeply_nested_journal_line_does_not_hide_an_interrupted_run(tmp_path):
     db = tmp_path / "url_index.db"
     path = opjournal.journal_path(db)
@@ -603,12 +584,6 @@ def test_a_deeply_nested_journal_line_does_not_hide_an_interrupted_run(tmp_path)
     assert [op["op_id"] for op in unfinished] == ["open-op"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=RecursionError,
-    reason="run_ghostcite catches only ValueError from json.loads, so deeply nested ghostcite "
-    "output raises RecursionError instead of setting `unavailable`",
-)
 def test_deeply_nested_ghostcite_output_is_reported_unavailable():
     class Proc:
         returncode = 0
