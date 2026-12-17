@@ -11,11 +11,11 @@ Test-only. Every Zotero and network call goes to an in-process
 Tests marked `xfail(strict=True)` reproduce a real bug in the code as it
 stands. The positive control in each comes FIRST, and each was run with
 `pytest --runxfail` against this tree and seen to fail at its defect line,
-after the control had passed. `raises=` pins the exception, but where the
-defect is itself an assertion a regressed control would also raise
-AssertionError and still read as xfail, so `--runxfail` on this file is the
-check that each failure is the stated one. When a bug is fixed its test
-passes, strict mode turns that into a failure, and the marker comes off.
+after the control had passed. Each pins `raises=KnownDefect`, and only the
+statement that reproduces the defect runs inside `known_defect(...)`, so a
+regressed positive control fails the run instead of reading as xfail
+(conftest.py, test_xfail_discipline.py). When a bug is fixed its test passes,
+strict mode turns that into a failure, and the marker comes off.
 
 The unmarked tests are guards: hostile inputs the code already handles, pinned
 with exact values. Each was seen to fail on a scratch copy of the tree with
@@ -35,7 +35,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from conftest import PLUGIN_ROOT, clean_env
+from conftest import PLUGIN_ROOT, KnownDefect, clean_env, known_defect
 from zotero_capture import cli, health, health_cli
 from zotero_capture.capture import capture_message
 from zotero_capture.claims import record_claim, search_claims
@@ -102,7 +102,7 @@ def _events(state: Path) -> list[str]:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=ValueError,
+    raises=KnownDefect,
     reason="cli._worker_deadline: str.isdigit() admits '²' and 4300+ digit values that int() rejects",
 )
 @pytest.mark.parametrize("raw", ["²", "9" * 5000])
@@ -118,7 +118,8 @@ def test_a_deadline_that_is_digits_but_not_an_int_falls_back(monkeypatch, raw):
         assert cli._worker_deadline() == expected
 
     monkeypatch.setenv("ZOTERO_CAPTURE_WORKER_DEADLINE_S", raw)
-    assert cli._worker_deadline() == cli.WORKER_DEADLINE_S
+    with known_defect(ValueError):
+        assert cli._worker_deadline() == cli.WORKER_DEADLINE_S
 
 
 def _run_capture_cli(state: Path, stdin: bytes, **extra_env: str) -> subprocess.CompletedProcess:
@@ -142,7 +143,7 @@ def _run_capture_cli(state: Path, stdin: bytes, **extra_env: str) -> subprocess.
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="cli._detach: the worker's signal.alarm(_worker_deadline()) raises ValueError on '²' and the capture is lost",
 )
 def test_a_detached_worker_survives_an_unparseable_deadline(tmp_path):
@@ -161,14 +162,16 @@ def test_a_detached_worker_survives_an_unparseable_deadline(tmp_path):
     run = _run_capture_cli(
         bad, b"see https://fixturehost.org/a", ZOTERO_CAPTURE_WORKER_DEADLINE_S="²"
     )
+    # The hook itself exits 0 either way; the defect is in the worker it forked.
     assert run.returncode == 0
-    assert b"Traceback" not in run.stderr
+    with known_defect():
+        assert b"Traceback" not in run.stderr
     assert _events(bad) == ["configuration-error"]
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="cli.main --detach reads stdin before its try, so undecodable input escapes the never-block guard (exit 1)",
 )
 def test_undecodable_stdin_on_the_detach_path_does_not_escape_main(tmp_path):
@@ -191,13 +194,14 @@ def test_undecodable_stdin_on_the_detach_path_does_not_escape_main(tmp_path):
     run = _run_capture_cli(
         bad, b"see https://fixturehost.org/a \xff\xfe", PYTHONIOENCODING="utf-8:strict"
     )
-    assert b"UnicodeDecodeError" not in run.stderr
+    with known_defect():
+        assert b"UnicodeDecodeError" not in run.stderr
     assert run.returncode == 0
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=(ValueError, OverflowError),
+    raises=KnownDefect,
     reason="health_cli._window: float() accepts 'nan'/'inf'/'1e20', then timedelta() raises",
 )
 @pytest.mark.parametrize("raw", ["nan", "inf", "1e20"])
@@ -212,7 +216,8 @@ def test_a_health_window_float_cannot_represent_falls_back(monkeypatch, raw):
         assert health_cli._window() == timedelta(hours=expected)
 
     monkeypatch.setenv("ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS", raw)
-    assert health_cli._window() == timedelta(hours=health_cli.DEFAULT_WINDOW_HOURS)
+    with known_defect(ValueError, OverflowError):
+        assert health_cli._window() == timedelta(hours=health_cli.DEFAULT_WINDOW_HOURS)
 
 
 # --- files other runs (or other programs) leave behind -----------------------
@@ -230,6 +235,13 @@ REFUSAL_WARNING = [
     "1 refusal(s) recorded in the last 24 hours (capture-bootstrap-error; "
     "newest 2026-12-15T11:00:00+00:00) — capture declined to write rather than writing"
 ]
+
+
+# Nesting no interpreter build can decode. Through 3.13 the JSON decoder's
+# limit is a recursion COUNT, and 100k levels overrun it; from 3.14 it is the
+# C stack, and CI's 3.14.4 build decoded 100k levels inside 8 MB. A million
+# levels would need under 9 bytes of stack per level, so every build raises.
+DEEP = "[" * 1_000_000 + "]" * 1_000_000
 
 
 def _evaluate(lines: list[str]) -> list[str]:
@@ -256,20 +268,17 @@ def test_wrong_type_log_lines_are_skipped_not_fatal():
     assert _evaluate([*junk, REFUSAL + "\n"]) == REFUSAL_WARNING
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=RecursionError,
-    reason="health._each catches ValueError/TypeError only; one deeply nested JSON line raises RecursionError",
-)
 def test_one_deeply_nested_log_line_does_not_blind_the_health_check():
-    """`_each` promises "one corrupt line must not blind the rest". capture.log
+    """Regression guard: fixed on master by c3b2c5d, fix(health).
+
+    `_each` promises "one corrupt line must not blind the rest". capture.log
     is where the hooks append stderr, so it holds whatever was written there.
     A line of nested brackets deep enough to exhaust the JSON decoder's
     recursion raises out of `evaluate` and the refusal after it is never seen."""
     # Positive control: shallow nesting is skipped and the refusal is reported.
     assert _evaluate(["[" * 50 + "]" * 50 + "\n", REFUSAL + "\n"]) == REFUSAL_WARNING
 
-    deep = "[" * 100_000 + "]" * 100_000 + "\n"
+    deep = DEEP + "\n"
     assert _evaluate([deep, REFUSAL + "\n"]) == REFUSAL_WARNING
 
 
@@ -280,14 +289,14 @@ def _registry(path: Path, body: str) -> Path:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=(ValueError, RecursionError),
+    raises=KnownDefect,
     reason="registry.resolve_pinned: a NUL installPath (ValueError) or deep nesting (RecursionError) escapes the (None, None) contract",
 )
 @pytest.mark.parametrize(
     "body",
     [
         json.dumps({"plugins": {"zotero-provenance@m": [{"installPath": "/tmp/a\u0000b"}]}}),
-        "[" * 100_000 + "]" * 100_000,
+        DEEP,
     ],
     ids=["nul-in-installPath", "deeply-nested"],
 )
@@ -312,16 +321,14 @@ def test_a_registry_that_names_no_usable_path_is_unknown(tmp_path, body):
     assert resolve_pinned(own_root=None, registry_path=wrong_type) == (None, None)
 
     bad = _registry(tmp_path / "bad.json", body)
-    assert resolve_pinned(own_root=None, registry_path=bad) == (None, None)
+    with known_defect(ValueError, RecursionError):
+        assert resolve_pinned(own_root=None, registry_path=bad) == (None, None)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AttributeError,
-    reason="opjournal.unfinished_operations calls .get on every parsed line; a non-object JSON line raises",
-)
 def test_a_journal_line_that_is_not_an_object_is_skipped(tmp_path):
-    """`read_events` skips undecodable lines so one bad line cannot make the
+    """Regression guard: fixed on master by 6a26033, fix(opjournal).
+
+    `read_events` skips undecodable lines so one bad line cannot make the
     journal unreadable, but keeps any valid JSON, and `unfinished_operations`
     then calls `.get` on a list. `health_cli.main` calls it unguarded, so the
     health check crashes instead of reporting the interrupted run."""
@@ -362,11 +369,6 @@ def _capture_once(db: Path, zotero) -> tuple[list[tuple[str, str]], list[str]]:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="zotero_client._open_for_write: a garbled 2xx body raises a non-ZoteroError, so capture reports 'unexpected' and never queues the sighting",
-)
 @pytest.mark.parametrize(
     "response",
     [
@@ -377,7 +379,9 @@ def _capture_once(db: Path, zotero) -> tuple[list[tuple[str, str]], list[str]]:
     ids=["html", "json-list", "data-null"],
 )
 def test_a_garbled_2xx_on_the_recurring_path_is_queued_like_a_5xx(tmp_path, response):
-    """A recurring citation re-tags the item with GET then PATCH. A 500 on the
+    """Regression guard: fixed on master by 6b4f7a3, fix(zotero_client).
+
+    A recurring citation re-tags the item with GET then PATCH. A 500 on the
     GET is a ZoteroError, and capture queues the URL so a drain can apply the
     sighting later. The same GET answered 200 with a body that is not an item
     (a proxy's HTML page, a list, a null `data`) raises JSONDecodeError or
@@ -408,14 +412,11 @@ def _item(key: str) -> dict:
     return {"key": key, "version": 1, "data": {"key": key, "url": f"https://fixturehost.org/{key}"}}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=pytest.fail.Exception,
-    reason="zotero_client.iter_collection_items accepts a JSON object as a page: '{}' ends the sweep early, '{...}' yields its keys",
-)
 @pytest.mark.parametrize("page", [{}, {"message": "rate limited"}], ids=["empty-object", "object"])
 def test_a_collection_page_that_is_not_a_list_is_an_error(page):
-    """The method raises rather than return a partial sweep, "a partial sweep
+    """Regression guard: fixed on master by 6b4f7a3, fix(zotero_client).
+
+    The method raises rather than return a partial sweep, "a partial sweep
     reported as a complete one is worse than an error". A second page that is
     a JSON object instead of a list ends the walk with `len(page) < limit`
     (a silent truncation for `{}`) or yields the object's KEYS as items."""
@@ -440,7 +441,7 @@ def test_a_collection_page_that_is_not_a_list_is_an_error(page):
 
 @pytest.mark.xfail(
     strict=True,
-    raises=pytest.fail.Exception,
+    raises=KnownDefect,
     reason="zotero_client.post_webpage_item returns any server-supplied key; ZOTERO_KEY_RE exists but nothing checks it",
 )
 def test_a_returned_key_that_is_not_a_zotero_key_is_refused():
@@ -460,17 +461,15 @@ def test_a_returned_key_that_is_not_a_zotero_key_is_refused():
     with _client(answering(KEY)) as zotero:
         assert zotero.post_webpage_item(**kwargs) == KEY
 
-    with _client(answering("../collections/COLL2345")) as zotero, pytest.raises(ZoteroError):
-        zotero.post_webpage_item(**kwargs)
+    with _client(answering("../collections/COLL2345")) as zotero:
+        with known_defect(pytest.fail.Exception), pytest.raises(ZoteroError):
+            zotero.post_webpage_item(**kwargs)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="zotero_client: item keys are not validated, so '../collections/X' sends GET and DELETE to the collection",
-)
 def test_an_item_key_cannot_address_anything_but_an_item():
-    """`delete_item` builds `/items/{key}`, and httpx resolves dot segments, so
+    """Regression guard: fixed on master by 6b4f7a3, fix(zotero_client).
+
+    `delete_item` builds `/items/{key}`, and httpx resolves dot segments, so
     a key of "../collections/COLL2345" reaches the collection endpoint: the GET
     reads the collection (which carries no `deleted` flag), and the DELETE that
     follows is sent to the collection and reported as True. Keys reach these
@@ -587,7 +586,7 @@ def _presented(title: str) -> list[str]:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="delta._md_link: a title with a blank line or a block-starting line breaks out of its code span and is cited",
 )
 @pytest.mark.parametrize(
@@ -615,12 +614,13 @@ def test_a_report_title_cannot_break_out_of_its_code_span(title):
     assert _presented("``tricky` https://evil.fixturehost.org/x`") == []
     assert _presented("Paper\nhttps://evil.fixturehost.org/x") == []
 
-    assert _presented(title) == []
+    with known_defect():
+        assert _presented(title) == []
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="canonicalize keeps userinfo, so a URL's password is POSTed into the synced Zotero library",
 )
 def test_a_password_in_a_cited_url_does_not_reach_the_library(tmp_db):
@@ -646,7 +646,8 @@ def test_a_password_in_a_cited_url_does_not_reach_the_library(tmp_db):
     # Positive control: the plain citation in the same message is posted.
     assert "https://fixturehost.org/docs" in [p["url_canonical"] for p in posted]
 
-    assert [p for p in posted if "s3cr3t" in json.dumps(p)] == []
+    with known_defect():
+        assert [p for p in posted if "s3cr3t" in json.dumps(p)] == []
 
 
 # --- local queries and paths -------------------------------------------------
@@ -654,7 +655,7 @@ def test_a_password_in_a_cited_url_does_not_reach_the_library(tmp_db):
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="claims.search_claims interpolates the term into LIKE unescaped, so '%' and '_' are wildcards",
 )
 def test_a_claim_search_matches_its_term_literally(tmp_db):
@@ -680,8 +681,11 @@ def test_a_claim_search_matches_its_term_literally(tmp_db):
     # Positive control: an ordinary term finds exactly its claim.
     assert [r["claim"] for r in search_claims(tmp_db, "dollars")] == ["it cost 50 dollars"]
 
-    assert [r["claim"] for r in search_claims(tmp_db, "50%")] == ["prices fell 50% in a year"]
-    assert [r["claim"] for r in search_claims(tmp_db, "_")] == []
+    with known_defect():
+        assert {t: [r["claim"] for r in search_claims(tmp_db, t)] for t in ("50%", "_")} == {
+            "50%": ["prices fell 50% in a year"],
+            "_": [],
+        }
 
 
 def test_a_host_filter_does_not_widen_on_like_metacharacters(tmp_db):
@@ -700,7 +704,7 @@ def test_a_host_filter_does_not_widen_on_like_metacharacters(tmp_db):
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="project_slug.derive_slug finds the git root through '..' but names it lexically, so the slug is '..'",
 )
 def test_a_dot_dot_cwd_is_named_after_the_repo_it_resolves_into(tmp_path):
@@ -716,12 +720,13 @@ def test_a_dot_dot_cwd_is_named_after_the_repo_it_resolves_into(tmp_path):
     # Positive control: the same directory spelled plainly is the repo.
     assert derive_slug(str(repo / "x"), env=env) == "repo"
 
-    assert derive_slug(f"{repo}/sub/../x", env=env) == "repo"
+    with known_defect():
+        assert derive_slug(f"{repo}/sub/../x", env=env) == "repo"
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=ValueError,
+    raises=KnownDefect,
     reason="github_visibility.repo_slug and snapshot.parent_url call urlsplit bare and raise on an unparseable authority",
 )
 @pytest.mark.parametrize("func", [repo_slug, parent_url], ids=["repo_slug", "parent_url"])
@@ -736,7 +741,8 @@ def test_url_helpers_answer_on_an_unparseable_authority(func, url):
     assert repo_slug("https://github.com/o/r") == ("o", "r")
     assert parent_url("https://fixturehost.org/a/b") == "https://fixturehost.org/a"
 
-    assert func(url) is None
+    with known_defect(ValueError):
+        assert func(url) is None
 
 
 # --- configuration and CLI flags ---------------------------------------------
@@ -780,7 +786,7 @@ def _source_delta(tmp_path: Path, *args: str) -> subprocess.CompletedProcess:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="source_delta: --since past date range and a bad --run-started raise tracebacks the --since validator exists to prevent",
 )
 @pytest.mark.parametrize(
@@ -805,5 +811,6 @@ def test_source_delta_rejects_a_bad_window_with_a_message(tmp_path, args, flag):
 
     run = _source_delta(tmp_path, *args)
     assert run.returncode != 0
-    assert "Traceback" not in run.stderr
+    with known_defect():
+        assert "Traceback" not in run.stderr
     assert flag in run.stderr
