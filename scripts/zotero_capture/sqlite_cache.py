@@ -5,10 +5,12 @@ from __future__ import annotations
 import re
 import secrets
 import sqlite3
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import TypedDict, cast
+from urllib.parse import urlsplit
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS url_index (
@@ -186,7 +188,8 @@ MIGRATIONS = (
 )
 
 # The alphabet the Zotero API accepts for an object key: base32 without the
-# characters that read ambiguously (0/O, 1/I). Keys are 8 of these.
+# characters that read ambiguously: 0, 1 and O ("I" stays; this is Zotero's
+# own alphabet, and a key outside it is refused). Keys are 8 of these.
 ZOTERO_KEY_ALPHABET = "23456789ABCDEFGHIJKLMNPQRSTUVWXYZ"
 ZOTERO_KEY_RE = re.compile(rf"[{ZOTERO_KEY_ALPHABET}]{{8}}")
 
@@ -243,15 +246,41 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     """
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    # Multiple Claude sessions capture concurrently into one index; wait on the
-    # write lock instead of raising "database is locked" immediately.
-    conn.execute("PRAGMA busy_timeout = 5000")
-    key = str(db_path)
-    if key not in _SCHEMA_READY:
-        _apply_schema(conn)
-        _SCHEMA_READY.add(key)
+    # Every step below can raise -- a file that is not a database, a migration
+    # that outwaits the busy timeout -- and the caller's `closing()` has not
+    # been entered yet, so a failure here must close the connection itself.
+    try:
+        conn.row_factory = sqlite3.Row
+        # Multiple Claude sessions capture concurrently into one index; wait on
+        # the write lock instead of raising "database is locked" immediately.
+        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.create_function(_HOST_IN_SCOPE, 2, _host_in_scope, deterministic=True)
+        key = str(db_path)
+        if key not in _SCHEMA_READY:
+            _apply_schema(conn)
+            _SCHEMA_READY.add(key)
+    except BaseException:
+        conn.close()
+        raise
     return conn
+
+
+@contextmanager
+def _write_transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    """Hold the write lock from the first read to the last write.
+
+    The connection is autocommit, so a read followed by a write is two
+    transactions with a window between them in which another process can act
+    on what was read. BEGIN IMMEDIATE takes the write lock up front, and the
+    busy timeout makes the other process wait instead of racing.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
 
 
 def init_db(db_path: Path) -> None:
@@ -573,9 +602,17 @@ def drop_row(db_path: Path, url_canonical: str) -> None:
 
 
 def update_last_seen(db_path: Path, url_canonical: str, seen: date) -> None:
+    """Record a sighting. `last_seen` only ever moves forward.
+
+    A sighting can arrive out of order: a drain replays a queued URL with the
+    date it was SEEN, which may be days older than a citation that has landed
+    since. Writing that date as-is rewound `last_seen`, sometimes to before
+    `first_seen`. ISO dates compare correctly as text, so MAX keeps the latest.
+    Raises KeyError when the URL has no row.
+    """
     with closing(_connect(db_path)) as conn:
         cursor = conn.execute(
-            "UPDATE url_index SET last_seen = ? WHERE url_canonical = ?",
+            "UPDATE url_index SET last_seen = MAX(last_seen, ?) WHERE url_canonical = ?",
             (seen.isoformat(), url_canonical),
         )
     if cursor.rowcount == 0:
@@ -612,8 +649,12 @@ def enqueue_retry(
     Re-queueing a URL already in the queue updates it in place and counts an
     attempt rather than adding a second row, so a URL failing every day cannot
     crowd out everything else.
+
+    The read and the write share one write transaction. As two autocommit
+    statements, two processes failing on one URL at once both saw it absent and
+    the second INSERT raised IntegrityError out of capture's error handler.
     """
-    with closing(_connect(db_path)) as conn:
+    with closing(_connect(db_path)) as conn, _write_transaction(conn):
         existing = conn.execute(
             "SELECT attempts FROM retry_queue WHERE url_canonical = ?",
             (url_canonical,),
@@ -648,6 +689,9 @@ def retry_queue_depth(db_path: Path) -> int:
             return 0
 
 
+_SQLITE_INT_MAX = 2**63 - 1
+
+
 def _limit_clause(limit: int | None) -> str:
     """SQLite treats a negative LIMIT as no limit at all, so `--limit -1` --
     the value someone types to be careful -- ran the whole corpus. Refused
@@ -657,6 +701,10 @@ def _limit_clause(limit: int | None) -> str:
         return ""
     if limit < 0:
         raise ValueError(f"limit must be >= 0, got {limit}")
+    # SQLite reads an integer literal past int64 as a REAL, and LIMIT then
+    # raises IntegrityError ("datatype mismatch") from deep inside a listing.
+    if limit > _SQLITE_INT_MAX:
+        raise ValueError(f"limit must be <= {_SQLITE_INT_MAX}, got {limit}")
     return f" LIMIT {int(limit)}"
 
 
@@ -780,27 +828,44 @@ def _host_boundary(only_host: str) -> tuple[str, list[str]]:
     filter reading "OOM" out of Bloomberg), so the boundary case is what the
     tests are actually about.
 
-    LIKE metacharacters are escaped rather than trusted. This reaches the CLI,
-    and an unescaped "%" would silently widen a scoped re-run into a full one
-    while the report still called it scoped -- the worst way for it to fail.
+    The host is compared as a host, parsed out of the URL, never as a pattern
+    over the URL string. It used to be LIKE patterns, and those failed both
+    ways: `%` in `https://%.host/%` matches any run of characters, so
+    `https://evil.test/x.host/y` was taken (the name, dot-led, in a path or
+    query), while a port (`https://host:8443/`) matched no pattern and was
+    skipped. Before that, `host/%` alone missed every site root (191 live
+    rows). A boundary written as string patterns kept leaking at whichever edge
+    the patterns had not thought of; `_host_in_scope` asks the parser.
     """
     host = only_host.strip().lower().lstrip(".")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]  # an IPv6 literal, spelled as it appears in a URL
     if not host:
         raise ValueError("only_host must name a host")
-    escaped = host.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    # After the host a canonical URL may END (canonicalize strips a bare "/",
-    # so a site root has an EMPTY path), or continue with "/" or "?". A
-    # fragment never survives canonicalize. Patterns of `host/%` alone missed
-    # every site root -- 191 live rows -- while the report still called the
-    # run scoped. LIKE has no alternation, so it is one pattern per case; a
-    # bare `host%` would take example.com.evil.test, the suffix the boundary
-    # exists to refuse.
-    patterns: list[str] = []
-    for scheme in ("http", "https"):
-        for prefix in (f"{scheme}://{escaped}", f"{scheme}://%.{escaped}"):
-            patterns += [prefix, f"{prefix}/%", f"{prefix}?%"]
-    clause = " AND (" + " OR ".join(["url_canonical LIKE ? ESCAPE '\\'"] * len(patterns)) + ")"
-    return clause, patterns
+    # Parameterised, not interpolated: this reaches the CLI surface.
+    return f" AND {_HOST_IN_SCOPE}(url_canonical, ?)", [host]
+
+
+_HOST_IN_SCOPE = "zp_host_in_scope"
+
+
+def _host_in_scope(url: object, host: object) -> bool:
+    """Whether `url` is an http(s) URL on `host` or one of its subdomains.
+
+    Registered on every connection as a SQL function. Total: a value that is
+    not a parseable URL is simply out of scope, because an exception raised in
+    a SQL function aborts the whole query, not just the row.
+    """
+    if not isinstance(url, str) or not isinstance(host, str):
+        return False
+    try:
+        parts = urlsplit(url)
+        name = parts.hostname
+    except ValueError:  # "Invalid IPv6 URL" on an unbalanced bracket
+        return False
+    if parts.scheme not in ("http", "https") or not name:
+        return False
+    return name == host or name.endswith("." + host)
 
 
 def rows_needing_hash(
