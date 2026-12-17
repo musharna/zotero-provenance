@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 
 
-from zotero_capture.delta import bucket_items, emit_markdown
+from zotero_capture.delta import bucket_items, emit_markdown, seen_dates
 
 
 def _make_item(key: str, url: str, title: str, tags: list[str]):
@@ -13,6 +13,18 @@ def _make_item(key: str, url: str, title: str, tags: list[str]):
         "key": key,
         "data": {"url": url, "title": title, "tags": [{"tag": t} for t in tags]},
     }
+
+
+def test_seen_tag_with_trailing_newline_is_not_a_sighting():
+    """`seen:` is matched whole: `$` also matched before a final newline.
+
+    A tag is another program's string (Zotero's API), and `_has_tag` compares
+    tags by equality, so "seen:2026-12-01\\n" is not the tag capture writes.
+    """
+    plain = _make_item("A", "https://x.com/a", "A", ["seen:2026-12-01"])
+    assert seen_dates(plain) == [date(2026, 12, 1)]
+    trailing = _make_item("B", "https://x.com/b", "B", ["seen:2026-12-01\n"])
+    assert seen_dates(trailing) == []
 
 
 def test_bucket_new_url_only_today():
