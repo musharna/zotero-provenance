@@ -481,6 +481,42 @@ unfixed module by a test before anything was changed.
 - **`--limit` past 2^63-1 raised `sqlite3.IntegrityError`** ("datatype
   mismatch"); it is now a `ValueError`, like a negative limit.
 
+### `retire --apply` now removes and records only the row it planned
+
+The plan is a snapshot and the apply makes one Zotero round trip per step, so
+the index can change under a step before it runs. Three ways it went wrong,
+each reproduced against the unchanged module before the fix:
+
+- **A capture's live reservation could be deleted.** A row planned with no key
+  was re-checked only as "key is still empty", and a claim capture takes between
+  reserving a URL and its POST returning also has an empty key. If the planned
+  row was dropped and the URL re-reserved before the apply reached it, the
+  claim went instead, and the item the POST then created had nothing in the
+  index pointing at it. An empty-key row is now removed only while it still
+  holds no claim, the same line the planner draws.
+- **The retire journal could record a row the run never removed.** The journal
+  read selected by URL alone, so a row another session had replaced since the
+  plan was written to `*.retired.jsonl` as retired, with its new owner's queued
+  sightings. It now records only the planned row (or `null` when that row is
+  gone).
+- **A sighting queued during the trash call was deleted without being
+  recorded.** Queued tags were read for the journal before the trash and
+  deleted by URL after it. Only the tags the journal holds are deleted now;
+  a later one stays queued against the URL instead of vanishing.
+
+Each step's two index connections are also closed now; they were left for the
+garbage collector, which Python 3.13 reports as a `ResourceWarning`.
+
+The summary line's counts now say what happened to each step, once.
+`trashed` and `rows dropped without an item` were counted when Zotero
+answered, before the row was dropped. So a step whose row had been replaced or
+claimed since the plan, which the fixes above now leave alone, was still
+reported as completed, and a drop that raised counted one step as both
+trashed and failed. A step now counts as `trashed` or `row_only` only once its
+row is gone, and otherwise as `skipped` or `failed`, matching the operation
+journal. An item trashed for a step whose row was then refused is named in the
+log.
+
 ### `zotero_client`: an item key could write outside `/items/`, and four other edge inputs
 
 Each reproduced against a mocked Zotero before anything was changed
