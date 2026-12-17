@@ -132,6 +132,186 @@ anything was changed. Only `claims.py` changed.
   sentence of conversation, so an ESC or bidi override in it reached the
   terminal when the claims were merely listed. They are shown escaped.
 
+### One malformed log line silenced the whole health check
+
+Each of these reproduced on 0.66.0 through the real SessionStart hook, which
+printed only "the health check itself failed". Every other fault in the same log,
+open incidents and refusals included, went unreported until the line was removed.
+
+- **A line nested past Python's recursion limit** raised `RecursionError` out of
+  the JSON parse. It now counts as one unreadable line.
+- **A count written as `Infinity`** (valid to `json.loads`) raised
+  `OverflowError` out of the incident listing. Each count is now read on its own,
+  so an unreadable or negative `urls_new` no longer hides or cancels a positive
+  `urls_recurring`.
+- **A capture record whose `url` or `incident_id` was not a string** crashed the
+  legacy import (SQLite will not bind a dict) or `incident_keys` (a list is
+  unhashable). Ids are now always strings, and a `url` that is not a string is
+  dropped.
+- **`ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS=1e9`** overflowed `now - window`. A window
+  that reaches past the calendar now covers every record.
+
+Two wrong answers that did not crash are also fixed:
+
+- **The window was labelled in whole hours only**, so 0.5 read "in the last 0
+  hours" and 1.5 read "in the last hour". It now reads "30 minutes" and "1.5 hours".
+- **A log holding only a torn first append**, which is what you see when the
+  writer is part-way through its very first record, was reported as a log that
+  "cannot be assessed". The torn final line was already exempt once the log held
+  a record, and it is now exempt in this case too.
+
+### A page served at an address with a user name read as a bot wall
+
+`site_of`, which decides whether a page's `<base href>` points somewhere else
+(the sign of a bot challenge served with HTTP 200), took the site from the whole
+authority cut at its first colon rather than from the host. For an address like
+`https://user:pw@fixturehost.org/x/` the site was `user`, so the page's own
+same-site `<base href>` read as foreign and the page was treated as a refusal:
+not hashed, not titled. Every IPv6 literal was cut to its first group, so two
+different IPv6 hosts looked like one site. It now reads the host.
+
+Found when the fuzz test for `document_disowns` was made able to fail: it had
+checked only that the answer was one of the two values the function can return,
+which held with the comparison inverted. It now checks each of 1,500 fuzzed
+`<base href>` values against a separately written rule
+(`tests/test_audit_fuzz.py`).
+
+### `backfill_titles.py` lost finished work, crashed on one bad URL, and miscounted
+
+Each one reproduced against the unfixed module before anything was changed
+(`tests/test_backfill_correctness.py`).
+
+- **A reached `--limit` still pulled one more item from the listing.** When the
+  limit fell on a page's last item, that pull fetched the next page; if the fetch
+  failed, the pass raised and the counts for the items it had already repaired
+  were never printed. The pass now stops as soon as it reaches the limit, and
+  `--limit 0` makes no request to Zotero at all.
+- **One unparseable stored URL aborted a `--host` sweep.** The host check called
+  bare `urlsplit`, which raises on `https://[::1` and similar, outside the
+  per-item error handling. Such an item has no host, so it is skipped like any
+  other item not on a named host. Only that item is skipped; the rest of the pass
+  runs.
+- **`--sleep -1` wrote one item, then crashed.** `time.sleep` was first reached
+  after the first PATCH. A negative, NaN or infinite pause is now refused with a
+  `ValueError` before anything is read or written.
+- **An item served twice by offset paging was examined twice.** If a capture
+  lands between two pages, the next page serves one item again. It was fetched
+  twice and counted twice, so a dry run could promise two repairs for one item.
+  Each item is now examined at most once per pass.
+- **A dry run counted an empty title as a recovery** that the live run refuses to
+  write, so the two disagreed. They now use the same rule. `fetch_title` never
+  returns `""`, so this needed a custom fetcher passed to `backfill()`, and the
+  same applied to `hosts` given in mixed case, which matched nothing. Host
+  matching is now case-insensitive on both sides.
+
+### `/zotero-setup` could leave a probe in your library, duplicate your collection and write where the hooks never look
+
+All seven reproduced on 0.66.0 against an in-process fake of the Zotero API
+before anything was changed; none needs a real library to see.
+
+- **The round-trip probe outlived a failed read-back.** The tag query that
+  confirms the probe ran outside the `try` whose `finally` deletes it, so a 5xx
+  on that one GET left a "setup probe" item in the library. It is inside now.
+- **The 101st collection was invisible.** Collections were read one page deep
+  (`limit=100`), so in a library with more, an existing `web-sources` past the
+  first page was missed and setup created a second one on every run. Groups had
+  the same limit, so `--library` could not name a group past the hundredth.
+  Both listings are now read to the end, and a server that ignores `start` stops
+  setup with a sentence instead of looping.
+- **A create answered 2xx with no collection in it** raised `StopIteration`,
+  `KeyError` or `AttributeError` out of setup. It is now the same "Could not
+  create collection" stop as any other refusal.
+- **Values were written unquoted into a file bash `source`s.** The collection
+  key and library id come from the server, and `ZOTERO_API_BASE` may name any
+  compatible one; a key of `X;touch PWNED` ran `touch PWNED` on every hook fire.
+  Values are now shell-quoted. A plain key, id or collection key quotes to
+  itself, so the file is byte-identical for every real Zotero value.
+- **The key was on disk world-readable until a later `chmod`.** The file was
+  created at the umask's mode with the key in it, then narrowed; anything that
+  stopped the `chmod` left it at 0644. It is now written to a 0600 temp file and
+  renamed into place, which also stops a failed re-run from truncating a working
+  configuration. A symlinked secrets file is written through and stays a link.
+- **`ZOTERO_SECRETS_FILE` was ignored by setup.** The hooks (and
+  `/zotero-setup`'s own "already configured?" check) read that path; setup wrote
+  `~/.config/zotero-provenance/secrets.env` regardless, so the credentials it had
+  just verified were never loaded. It is now the default for `--secrets-file`,
+  empty meaning unset as it does in bash.
+- **A superscript at the library prompt crashed setup.** `"²".isdigit()` is
+  true and `int("²")` raises; the prompt now re-asks.
+
+### The operation journal could hide an interrupted run, and one bad line broke the health check
+
+Each was reproduced against the unchanged `opjournal.py` before anything was
+changed; `tests/test_opjournal.py` holds one test per defect.
+
+- **A torn write swallowed the next run's start.** A run killed mid-write
+  leaves a final line with no newline; the next run's start record was
+  appended onto that line, the two parsed as one bad line, and both were
+  skipped. If that next run was also interrupted, `unfinished_operations`, and
+  so the SessionStart health check, never reported it. A record is now written
+  on a fresh line, so only the torn record is lost. Journals already damaged
+  this way are not repaired.
+- **One corrupt line hid every interruption.** A line that was JSON but not an
+  object (`[]`, `null`, `42`), an object with an unhashable `op_id`, a step with
+  no `target`, or a line nested past the recursion limit raised out of
+  `unfinished_operations` and crashed the health check (exit 3). The bad line is
+  now skipped and the rest of the journal is read.
+- **"Newest first" sorted on local wall-clock text.** The order was wrong after
+  a clock change or a time-zone move, and oldest-first for runs that started in
+  the same second. It is now journal order, which is the order the runs started.
+- **A journal rotated away between the existence check and the read** raised
+  `FileNotFoundError`; it now reads as empty. A journal that is there and
+  cannot be read still raises.
+- **The end record depended on the exception being printable.** A body
+  exception whose `__str__` raised left no end record, so the run read as
+  interrupted forever. A step whose record could not be written was still
+  counted in the end record's `steps`.
+
+- **`prune` could trash, journal and count one item twice.** The offset walk
+  over a collection that grows while it is read yields the item on a page
+  boundary twice, and `trash_item` accepts an item already in the trash, so the
+  second sighting was trashed again and reported as a second removal. The
+  snapshot is now keyed by item, and judged on the url last seen for it.
+- **A journal write that failed after a trash recorded the trash as failed.**
+  The `try` covered the journal as well as the trash, so the item that WAS in
+  the trash was listed under `error:` and journalled `failed`. The `try` now
+  covers the trash alone; a journal that cannot be written stops the run.
+- **`prune --limit N` fetched a page it did not need,** and failed the whole run
+  when that page failed. The limit now stops the walk as soon as it is met.
+- **`prune --sleep` with a negative or non-finite value crashed after the first
+  trash.** It is now refused before anything is written. Refused items are now
+  paced like every other write attempt; they made the same request.
+- **The prune report printed control characters in urls raw,** so a stored url
+  ending `ESC[2K CR` erased the line saying it had been trashed. Non-printable
+  characters are now shown as escapes; printable text, non-ASCII included, is
+  unchanged.
+
+### `repair-urls` stopped one strip short, and planned two rewrites onto one address
+
+A correctness review of `repair.py`. Each defect reproduced on 0.66.0 in
+`tests/test_repair_review.py` before anything was changed.
+
+- **A bold link followed by a pipe, a backslash or a colour reset was called a
+  wildcard.** The `**` run was stripped only when it was the last thing in the
+  row, and the tail behind it was cut afterwards, so `…/s41586**|` came out as
+  `…/s41586**`, read as a wildcard, and was skipped as "not a URL" on every run.
+  With an escape or a backslash in place of the pipe, `retire` (which defers to
+  repair) then filed the row as HARD junk and a bare `--apply` trashed a source
+  whose address was recoverable. The strips now repeat until nothing changes,
+  so a corrected URL is a fixed point and a second run is a no-op.
+- **Two damaged rows for one address were both planned as rewrites.** The second
+  moved its Zotero item, then hit the index's primary key, counted a failure, and
+  left the library and the index disagreeing about that item; every later run
+  was refused. The second copy is now planned as a merge into the first.
+- **An interrupted `--apply` journalled a clean end.** The run's end record said
+  `failed: null` after a Ctrl-C or `SystemExit`; it now names the exception, as
+  the operations journal promises.
+- **One row with a NULL or binary URL aborted the whole plan** with `TypeError`.
+  It is listed as a skip now and the other rows are planned.
+- **The bracket closing an IPv6 literal was cut as a stray tail**, so
+  `https://[2606:4700::1111]**` "corrected" to `https://[2606:4700::1111` and
+  was not repaired, and a healthy authority-only IPv6 address was altered.
+
 ### Five inputs the fuzzer found raised instead of answering (#53)
 
 All five reproduced on 0.66.0 before anything was changed.
@@ -159,6 +339,306 @@ All five reproduced on 0.66.0 before anything was changed.
   as sent. A payload, or a findings field, of the wrong shape is "could not
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
+
+### A `seen:` tag with a trailing newline counted as a sighting
+
+The new `no-dollar-anchored-match` hook (musharna/repo-template#70) flagged
+four whole-value patterns ending in `$`, which also matches before a final
+newline. All four now end in `\Z`.
+
+- **`seen_dates` read `seen:2026-12-01\n` as a sighting** on 2026-12-01. A tag
+  is a string from Zotero's API, and `_has_tag` already compared tags by
+  equality; the date pattern now agrees with it. Seen failing on the old pattern.
+- **The DOI path check, the GitHub repo-slug check and the version check
+  cannot change answer.** `urlsplit` removes newlines from a URL before the
+  path is read, and a version is `strip()`ped before it is matched.
+
+### `move_url` could still move one store without the other
+
+All four reproduced on 0.66.0 before anything was changed
+(`tests/test_url_move.py`).
+
+- **A destination another row already held moved the item, then raised.** A
+  repair plans from a snapshot; if another session captured the corrected URL
+  before `--apply`, the item was PATCHed to it and only then did the index
+  UPDATE hit the primary key, so the library held two items at one address
+  while the index still filed this one under the old one. It is now refused
+  before the item is touched, and the pass counts a skip.
+- **A row dropped or recaptured for another item before the call still moved
+  the item.** The "index row was replaced" check ran after the item write, so
+  it could only report the half-move. Both index facts are now read first.
+- **The row and its queued tags moved in separate statements.** A locked index
+  between them left the row at the new address and its sightings at the old
+  one, where nothing ever drains them. They move in one transaction now; a
+  failure rolls both back and is raised.
+- **A blank destination is refused.** Moving to `""` erased the captured
+  address from both stores at once.
+
+### `corroborate_github` could lose a run to one row, and overwrite a newer outcome
+
+All five reproduced on 0.66.0 before anything was changed.
+
+- **One request that could not be made aborted the whole run.** A timeout, a
+  refused connection or an unresolvable `api.github.com` on any one repo raised
+  out of the loop: no summary, and under `--apply` not one of the rows GitHub
+  HAD confirmed was downgraded, because the writes come after the loop. That
+  row is now reported `could not ask` and left unchanged; the rest proceed.
+- **`--apply` wrote blind over a row that changed during the run.** Rows are
+  read once and every repo is then asked `--sleep` apart; a snapshot recording
+  `ok` for the same URL meanwhile was overwritten with `not_visible`, which is
+  not a downgrade of `gone`, and a re-recorded `final_url` was replaced by the
+  stale one. The write is now one compare-and-set; a changed row is refused,
+  journalled and counted.
+- **One unparseable row (`https://[::1`) stopped every row being asked.**
+  It names no repository and is now skipped.
+- **`--sleep -1`, `nan` or `inf` crashed after the first API call.** They are
+  now refused by argument parsing (exit 2) before the token is read.
+- **The journal did not record the attempt time a downgrade overwrites.** Each
+  step's `before` now carries `last_attempt_at`.
+
+### `drain_queue` reported sources as recovered that nothing had written
+
+Each reproduced on 0.66.0 with the Zotero client mocked, before anything was
+changed.
+
+- **A refused replay dequeued the entry.** Run from a stale plugin root, every
+  replay was refused before a URL was read, so it carried no error, and the drain
+  called that "recovered" and deleted the only record that a capture was owed.
+  One run emptied the whole queue. A refusal now leaves the entry queued and
+  uncounted.
+- **A replay that wrote a different URL counted as recovering the queued one.**
+  The drain replays the canonical URL as a bare message, and extraction trims
+  trailing punctuation that a markdown link had kept: `https://host/a.` was
+  queued, `https://host/a` was written, and `https://host/a.` was dequeued. An
+  entry is now recovered only when the index holds a Zotero item for that exact
+  URL; a URL that has since become excluded is still dropped, as before.
+- **The attempt limit held only for Zotero API errors.** A replay that raised,
+  hit an unexpected error or wrote nothing was never counted, so the entry was
+  retried on every run and never abandoned. The drain now counts the attempt
+  when nothing else has.
+
+### `verify-dois` reported a CrossRef outage as a clean library
+
+Found in a review of `doi_gate`; each one reproduced on the unfixed module first.
+
+- **A ghostcite tool error read as a clean result.** ghostcite exits 2 on a tool
+  error ("network down, unparseable input") and still prints its JSON, with
+  `with_doi` counting every DOI it parsed and only the findings it reached. Run
+  for real with CrossRef unreachable, ghostcite 0.6.5 printed `with_doi: 2,
+  findings: []` and exited 2, and `verify-dois` printed `checked: 2, findings: 0`
+  and exited 0. Any exit other than 0 or 1 is now "could not check" (exit 2),
+  and the findings it reached before stopping are still printed.
+- **Every versioned bioRxiv/medRxiv DOI was sent with its version.**
+  `.../10.1101/2020.01.01.900001v1` was checked as `10.1101/2020.01.01.900001v1`,
+  which is not a DOI, so the preprint came back unresolvable and its own
+  retraction could never be seen. The gate now reads the title resolver's rule,
+  which already dropped the version. A DOI in a preprint host's query string
+  (`/search?term=10.1101/...`) is no longer taken as cited, and a host that only
+  ends in the same letters (`evilbiorxiv.org`) is no longer a preprint host.
+- **A doi.org URL's query, fragment and percent-encoding were sent as part of
+  the DOI.** `https://doi.org/10.1234/abc?via=x` was checked as
+  `10.1234/abc?via=x`, and `%28SICI%29` reached CrossRef double-encoded. A
+  decoding that would yield whitespace or a control character is not applied,
+  so it can never put a second DOI on ghostcite's one-per-line input.
+- **A finding about an upper-case DOI did not name its library item.** ghostcite
+  lowercases DOIs; the lookup from DOI to captured URL is now case-insensitive.
+- **Text in a finding could write lines of the report.** ghostcite's messages
+  quote CrossRef metadata; a line break in it printed a line of its own (a
+  forged `findings : 0`), and an escape sequence reached the terminal.
+  Characters that are not printable are now escaped; names outside ASCII are not.
+- **Deeply nested ghostcite output raised `RecursionError`** out of
+  `run_ghostcite` instead of reporting "could not check".
+
+### `retire_rows`: the plan a person reviews before `--apply`
+
+All three reproduced on 0.66.0 before anything was changed.
+
+- **The plan printed terminal control sequences raw.** One reason a row is
+  retired is "control character, from pasted terminal output", and the dry run
+  then wrote that output back to a terminal: a row could erase its own plan line
+  (`ESC[2K` + `CR`), write the reader's clipboard (OSC 52), or, with a bidi
+  override, show a different address from the one `--apply` trashes. Anything
+  `str.isprintable` rejects is now shown as its Python escape (`\x1b`,
+  `‮`); printable non-ASCII is printed as written.
+- **One unreadable row stopped every retirement.** A `url_canonical` that is not
+  UTF-8 made sqlite3 raise for the whole read, and a BLOB or NULL one raised in
+  the planner, so neither the dry run nor `--apply` could act on any row. Such a
+  row is now counted, reported and left alone.
+- **`--apply` left two database connections open per row.** The factory handed
+  to the apply pass returned a bare connection, whose `with` commits but does
+  not close. It now closes as well.
+
+### Four inputs that broke the integrity-incident ledger
+
+All four reproduced on 0.66.0 before anything was changed.
+
+- **A read could create the ledger.** The readers checked that `health.db`
+  existed and then opened it, and opening creates a missing file. A ledger
+  removed in between came back as an empty database, which every later health
+  check reports as unreadable, so the check failed on every session start of a
+  healthy install. Readers now open with `mode=rw`, which never creates: a
+  ledger that is gone reads as "no incidents", and one that is there but cannot
+  be opened still raises.
+- **`--list-incidents --limit` past 2^63 crashed** with `datatype mismatch`. A
+  limit larger than the number of incidents now lists them all.
+- **One non-UTF-8 byte in `--ack` threw away the whole command.** It reached
+  the ledger as a lone surrogate, which SQLite cannot bind, and the error rolled
+  back every valid id acknowledged before it. It is now reported as an unknown
+  id, and the rest of the batch is resolved.
+- **A failed journal write leaked its database connection.** `open_incident` on
+  a corrupt ledger left the handle open until garbage collection, once per
+  failing citation. It is now closed before the error propagates.
+
+### `verify_index` wrote an index it was asked to read, and one bad row ended the report
+
+Each reproduced on 0.66.0 by a test first; `tests/test_verify_index.py`.
+
+- **A mistyped `--db-path` created an empty index and reported the whole
+  collection as stranded.** The script says "Read-only. Nothing here writes."
+  and called `init_db`, which creates the file, its parent directories and every
+  migration. It now opens the index `mode=ro` and writes nothing. A path with no
+  file is still read as an empty index, with the same exit status, but the report
+  says `no index file at <path>; reading it as empty` and nothing is created. An
+  index too old to have `pending_key`/`claimed_at` is read as it is, those
+  columns as `''`.
+- **One unreadable `claimed_at` aborted the report mid-print.** An unparseable
+  stamp raised `ValueError` and a stamp with no timezone raised `TypeError`,
+  losing every section after it and the exit status. Such a claim is now listed
+  as `claimed_at unreadable: '...'` or `claimed_at has no timezone: '...'`, and a
+  stamp ahead of the clock as `claimed_at is 1h in the future; check the
+  writer's clock` instead of `claimed -3600s ago; in flight`.
+- **`--show -1` printed all but one example and then "... and N+1 more".** A
+  negative `--show` is now refused by argparse (exit 2) before the library is
+  read. `--show 0` (counts only) is unchanged.
+- **`compare` could file the same item two ways.** Rows with no Zotero key were
+  grouped under `""`, so an item read without a key "matched" every unfinished
+  claim as a URL disagreement; and the duplicate check read the item's URL
+  unstripped while the disagreement check stripped it, filing a padded
+  duplicate as merely stranded. Both checks now read one stripped URL, and only
+  keyed rows are matched to items.
+
+### The index module: a scope that leaked, a date that rewound, a race that crashed
+
+From a correctness review of `sqlite_cache.py`. Each reproduced on the
+unfixed module by a test before anything was changed.
+
+- **`--only-host` matched the name anywhere in the URL, and missed it beside a
+  port.** The filter was LIKE patterns, and the `%` in `https://%.host/%` spans
+  `/` and `?`: a scoped run of `wikipedia.org` also took
+  `https://evil.test/x.wikipedia.org/y` and `…?u=https://a.wikipedia.org`, while
+  `https://wikipedia.org:8443/b` matched no pattern and was skipped. The host is
+  now parsed out of each URL and compared on a label boundary. `--only-host ::1`
+  (unbracketed) now matches IPv6 rows, and `--only-host "[]"` is refused as
+  empty instead of matching nothing.
+- **A drain could rewind `last_seen`.** It replays a queued URL with the date it
+  was seen, and that date was written over a later sighting, sometimes to before
+  `first_seen`. `last_seen` now only moves forward.
+- **Two sessions queueing the same failed URL at once crashed one of them.**
+  `enqueue_retry` read and then inserted in two transactions; the second insert
+  raised `IntegrityError` out of capture's error handler and the rest of that
+  message was lost. The read and write now share one write transaction.
+- **An index file that is not a database leaked a connection** on every open
+  attempt; the connection is now closed when opening fails.
+- **`--limit` past 2^63-1 raised `sqlite3.IntegrityError`** ("datatype
+  mismatch"); it is now a `ValueError`, like a negative limit.
+
+### `snapshot_pages.py`: three arguments it could not honour, and a probe the pacer never saw
+
+All four reproduced on 0.66.0 before anything was changed, by driving `main()`
+end to end with only the Zotero client faked.
+
+- **`--max-bytes 0` stamped sha256("") onto every item as its provenance.** It
+  read nothing, called that a truncated hash, and wrote it to Zotero and the
+  index, where a row with a hash is never hashed again. A negative cap hashed all
+  but the last N bytes of the first chunk and recorded a negative span. The CLI
+  now refuses any cap below 1, on `--verify` too.
+- **`--sleep -1`, `nan`, `inf` or `1e20` crashed the run at its first corroborated
+  404.** The pacer read the first three as "no delay"; the 404 probe's
+  `time.sleep` raised, and the loop died with every later row unread and the
+  report unprinted. `time.sleep` also overflows on a finite delay past ~9.2e9 s,
+  and the pacer overflowed on less than that under a host's backoff, leaving that
+  row unread while the run reported success. Any delay outside 0 to
+  `threading.TIMEOUT_MAX` minus the largest backoff (about 292 years) is refused
+  at parse time now; every delay that could ever be kept is still accepted.
+- **The request after a 404 probe went out with no gap.** The probe slept before
+  it was sent, but the engine's pacer never saw it, so the next row on that host
+  went out as soon as the probe returned. Every request the CLI sends now goes
+  through one per-host pacer.
+- **`--only-host ""` (an unset `$HOST`) was a ValueError traceback**, raised after
+  both clients were built. It is now a usage error (exit 2) and sends nothing.
+
+### `retire --apply` now removes and records only the row it planned
+
+The plan is a snapshot and the apply makes one Zotero round trip per step, so
+the index can change under a step before it runs. Three ways it went wrong,
+each reproduced against the unchanged module before the fix:
+
+- **A capture's live reservation could be deleted.** A row planned with no key
+  was re-checked only as "key is still empty", and a claim capture takes between
+  reserving a URL and its POST returning also has an empty key. If the planned
+  row was dropped and the URL re-reserved before the apply reached it, the
+  claim went instead, and the item the POST then created had nothing in the
+  index pointing at it. An empty-key row is now removed only while it still
+  holds no claim, the same line the planner draws.
+- **The retire journal could record a row the run never removed.** The journal
+  read selected by URL alone, so a row another session had replaced since the
+  plan was written to `*.retired.jsonl` as retired, with its new owner's queued
+  sightings. It now records only the planned row (or `null` when that row is
+  gone).
+- **A sighting queued during the trash call was deleted without being
+  recorded.** Queued tags were read for the journal before the trash and
+  deleted by URL after it. Only the tags the journal holds are deleted now;
+  a later one stays queued against the URL instead of vanishing.
+
+Each step's two index connections are also closed now; they were left for the
+garbage collector, which Python 3.13 reports as a `ResourceWarning`.
+
+The summary line's counts now say what happened to each step, once.
+`trashed` and `rows dropped without an item` were counted when Zotero
+answered, before the row was dropped. So a step whose row had been replaced or
+claimed since the plan, which the fixes above now leave alone, was still
+reported as completed, and a drop that raised counted one step as both
+trashed and failed. A step now counts as `trashed` or `row_only` only once its
+row is gone, and otherwise as `skipped` or `failed`, matching the operation
+journal. An item trashed for a step whose row was then refused is named in the
+log.
+
+### `zotero_client`: an item key could write outside `/items/`, and four other edge inputs
+
+Each reproduced against a mocked Zotero before anything was changed
+(`tests/test_zotero_client_edges.py`).
+
+- **An item key was a path, not a path segment.** Keys were interpolated raw
+  into the request URL and httpx resolves `..`, so `trash_item` given
+  `../../collections/X` PATCHed `deleted: 1` onto a collection and reported
+  success, and a `delete_item` key from a corrupt index row could have DELETEd
+  the API key. A key with a separator, dot-segment, query, escape or whitespace
+  now sends nothing and is answered as a key the library does not hold
+  (writers return False, `item_exists` False, `add_tags` raises `ItemGone`), so
+  a bulk pass skips that row and carries on.
+- **`limit` above 100 truncated a listing.** Zotero serves at most 100 items a
+  page, and a page shorter than the `limit` asked for was read as the end, so
+  `iter_collection_items(limit=150)` stopped after 100. The request is now
+  capped at 100. `limit` below 1, which re-requested one page forever, and
+  `attempts` below 1, which crashed with `UnboundLocalError` or the
+  "unreachable" `AssertionError`, are now `ValueError`.
+- **A stale `title:unresolved` tag beside a real title was never removed by
+  backfill.** The tag was dropped only when the same call also added a new tag,
+  and backfill adds none, so every pass re-selected the item and counted it
+  unresolved. It is now removed whenever it is the only change.
+- **`title_is_unresolved` compared a stripped title with an unstripped url**,
+  so a url-shaped title was neither unresolved nor real when whitespace
+  surrounded the stored url, and backfill skipped it.
+- **A 200 that was not the documented JSON raised `JSONDecodeError`,
+  `AttributeError` or `TypeError`**, or, for an object where a page belongs,
+  was yielded key by key as if each key were an item. It is now `ZoteroError`,
+  which capture queues for retry. `post_webpage_item` no longer raises
+  `ValueError` on a url `urlsplit` cannot parse (`https://[::1`); its
+  `websiteTitle` is left empty instead.
+- **Stamping a content hash rewrote the user's own `extra` notes.** `extra`
+  was split with `splitlines()` and rejoined with `\n`, so a note with a CRLF
+  ending, a form feed or U+2028 came back changed. It is now split on `\n`
+  alone and every other line is returned as it was.
 
 ## 0.66.0 — 2026-11-15
 
