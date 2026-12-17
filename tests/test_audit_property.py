@@ -18,8 +18,10 @@ Zotero is never contacted: every client here is a real `ZoteroClient` driven
 over `httpx.MockTransport` against an in-memory library, so the client's own
 request/response code runs while no network call leaves the process.
 
-Tests marked `xfail(strict=True)` reproduce a real defect and must keep failing
-until the source is fixed; each one carries its own positive control.
+Tests marked `xfail(strict=True, raises=KnownDefect)` reproduce a real defect
+and must keep failing until the source is fixed. Only the statement that shows
+the defect runs inside `known_defect()`; each test's positive controls run
+outside it, so a regression there fails the run instead of reading as XFAIL.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from conftest import KnownDefect, known_defect
 from zotero_capture.capture import capture_message
 from zotero_capture.claims import claims_for_url
 from zotero_capture.delta import BUCKET_KEYS, bucket_items, emit_markdown
@@ -255,6 +258,7 @@ LEGACY_DAMAGED = "https://fixturehost.org/abs/2602.06718)**"
             "https://fixturehost.org/s?q=**",
             marks=pytest.mark.xfail(
                 strict=True,
+                raises=KnownDefect,
                 reason="repair.correct_url strips a trailing '**' that capture stored as URL data",
             ),
             id="autolink-double-asterisk",
@@ -265,6 +269,7 @@ LEGACY_DAMAGED = "https://fixturehost.org/abs/2602.06718)**"
             "https://fixturehost.org/a)",
             marks=pytest.mark.xfail(
                 strict=True,
+                raises=KnownDefect,
                 reason="repair.correct_url strips an autolink's ')' that capture stored as cited",
             ),
             id="autolink-closing-paren",
@@ -291,8 +296,9 @@ def test_every_url_capture_stores_is_left_alone_by_repair_and_retire(message, st
     assert canonicalize(stored) == stored
     assert is_storable_url(stored) and not is_excluded(stored)
     assert classify(stored) == ("", "")
-    assert repaired_url(stored) == ""
-    assert _writes(plan_repair([{"url_canonical": stored, "zotero_key": "K2"}])) == []
+    with known_defect():
+        assert repaired_url(stored) == ""
+        assert _writes(plan_repair([{"url_canonical": stored, "zotero_key": "K2"}])) == []
 
 
 # --- 4. one source, cited as a link or in prose, is one item ----------------
@@ -306,6 +312,7 @@ def test_every_url_capture_stores_is_left_alone_by_repair_and_retire(message, st
             "https://de.wikipedia.org/wiki/München",
             marks=pytest.mark.xfail(
                 strict=True,
+                raises=KnownDefect,
                 reason="a link destination is percent-encoded by markdown-it, prose is not: "
                 "one non-ASCII source becomes two Zotero items",
             ),
@@ -315,6 +322,7 @@ def test_every_url_capture_stores_is_left_alone_by_repair_and_retire(message, st
             "https://münchen.fixturehost.org/stadt",
             marks=pytest.mark.xfail(
                 strict=True,
+                raises=KnownDefect,
                 reason="a link destination's IDN host is punycoded by markdown-it, prose is not: "
                 "one source becomes two Zotero items",
             ),
@@ -335,12 +343,14 @@ def test_a_link_and_a_bare_citation_of_one_source_share_one_item(db, library, ur
         first = _capture(f"See [the article]({url}) for figures.", db=db, zotero=z)
         second = _capture(f"Also {url} for maps.", db=db, zotero=z)
 
-    assert (first.urls_new, second.urls_new, second.urls_recurring) == (1, 0, 1)
-    assert len(library.posted_urls) == 2
+    with known_defect():
+        assert (first.urls_new, second.urls_new, second.urls_recurring) == (1, 0, 1)
+        assert len(library.posted_urls) == 2
 
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="markdown emphasis inside a bare URL (`__init__`) truncates it to the parent "
     "directory, which capture then POSTs as a citation",
 )
@@ -357,7 +367,8 @@ def test_a_bare_url_holding_emphasis_delimiters_is_captured_whole(db, library):
         drop = "https://github.com/python/cpython/blob/main/Lib/email/__init__.py"
         _capture(f"The email loader is {drop} in the stdlib.", db=db, zotero=z)
 
-    assert library.posted_urls == [drop]
+    with known_defect():
+        assert library.posted_urls == [drop]
 
 
 # --- 5. what capture queues, drain must replay as the SAME url --------------
@@ -400,8 +411,9 @@ def _enqueue(db: Path, url: str) -> None:
             "Release notes are at [v1](https://fixturehost.org/notes/v1.) today.",
             marks=pytest.mark.xfail(
                 strict=True,
+                raises=KnownDefect,
                 reason="drain replays the queued key as prose, which trims its trailing '.': "
-                "a different URL is POSTed and the queued one is dequeued as recovered",
+                "a different URL is POSTed and the queued one is never written",
             ),
             id="trailing-period",
         ),
@@ -409,8 +421,9 @@ def _enqueue(db: Path, url: str) -> None:
             "See [json](https://github.com/python/cpython/blob/main/Lib/json/__init__.py).",
             marks=pytest.mark.xfail(
                 strict=True,
+                raises=KnownDefect,
                 reason="drain replays the queued key as prose, where `__init__` is emphasis: "
-                "the parent directory is POSTed and the queued URL is dequeued as recovered",
+                "the parent directory is POSTed and the queued URL is never written",
             ),
             id="emphasis-in-path",
         ),
@@ -430,10 +443,15 @@ def test_drain_recovers_exactly_the_url_capture_queued(monkeypatch, tmp_path, db
     assert control in library.posted_urls
     assert "seen:2026-12-01" in library.tags_of(control)
     assert lookup_url(db, control)["zotero_key"] in library.items
+    assert control not in remaining
 
-    assert remaining == []
-    assert sorted(library.posted_urls) == sorted([control, queued])
-    assert lookup_url(db, queued) is not None
+    # The queued URL, and no other, is what reaches Zotero, and only then does
+    # the entry leave the queue. (Since d47b832 drain no longer dequeues a URL
+    # whose replay filed something else; the replay itself still does.)
+    with known_defect():
+        assert sorted(library.posted_urls) == sorted([control, queued])
+        assert lookup_url(db, queued) is not None
+        assert remaining == []
 
 
 # --- 6. the claim stored is the sentence that cited THAT url ---------------
@@ -451,6 +469,7 @@ def _claims(db: Path, url: str) -> list[str]:
             "https://de.wikipedia.org/wiki/M%C3%BCnchen",
             marks=pytest.mark.xfail(
                 strict=True,
+                raises=KnownDefect,
                 reason="claim_for searches the message for the parser's percent-encoded href, "
                 "which is not in the text, so the claim is silently dropped",
             ),
@@ -461,6 +480,7 @@ def _claims(db: Path, url: str) -> list[str]:
             "https://fixturehost.org/s?a=1&b=2",
             marks=pytest.mark.xfail(
                 strict=True,
+                raises=KnownDefect,
                 reason="claim_for searches for the entity-decoded href, which is not in the text, "
                 "so the claim is silently dropped",
             ),
@@ -471,6 +491,7 @@ def _claims(db: Path, url: str) -> list[str]:
             "https://fixturehost.org/a_b",
             marks=pytest.mark.xfail(
                 strict=True,
+                raises=KnownDefect,
                 reason="claim_for searches for the unescaped href, which is not in the text, "
                 "so the claim is silently dropped",
             ),
@@ -490,12 +511,14 @@ def test_a_claim_is_recorded_for_a_link_whose_destination_the_parser_rewrote(
         result = _capture(message, db=db, zotero=z)
 
     assert library.posted_urls[-1] == canonical
-    assert result.claims_recorded == 1
-    assert _claims(db, canonical) == [message]
+    with known_defect():
+        assert result.claims_recorded == 1
+        assert _claims(db, canonical) == [message]
 
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="claim_for takes the FIRST textual occurrence, so a URL that prefixes an "
     "earlier URL is filed under the earlier URL's sentence",
 )
@@ -510,7 +533,8 @@ def test_a_claim_is_the_sentence_of_its_own_url_not_an_earlier_one_it_prefixes(d
     assert result.claims_recorded == 2
     assert _claims(db, child) == [f"The setup steps are in {child} for Linux."]
 
-    assert _claims(db, parent) == [f"The index {parent} lists every page."]
+    with known_defect():
+        assert _claims(db, parent) == [f"The index {parent} lists every page."]
 
 
 # --- 7. repair is idempotent: a repaired row needs no second repair --------
@@ -524,16 +548,9 @@ def test_a_claim_is_the_sentence_of_its_own_url_not_an_earlier_one_it_prefixes(d
         ("https://fixturehost.org/p)", "https://fixturehost.org/p"),
         ("https://fixturehost.org/a?id=1&utm_source=x**", "https://fixturehost.org/a?id=1"),
         ("https://cloud.fixturehost.org\\", "https://cloud.fixturehost.org"),
-        pytest.param(
-            "https://fixturehost.org/a)/**",
-            "https://fixturehost.org/a",
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason="correct_url strips the excess ')' BEFORE canonicalize drops the '/', "
-                "so the 'repaired' URL still ends in an excess ')' and a second pass changes it",
-            ),
-            id="paren-before-slash",
-        ),
+        # The excess ")" sits in front of a "/" that canonicalize removes, so
+        # one strip pass is not enough: correct_url must repeat to a fixed point.
+        ("https://fixturehost.org/a)/**", "https://fixturehost.org/a"),
     ],
 )
 def test_repair_reaches_a_fixed_point_in_one_pass(damaged, repaired):
@@ -635,6 +652,7 @@ def test_delta_buckets_are_a_partition(seen, triaged, bucket):
             "Heading\n\nhttps://fixturehost.org/after-blank-line",
             marks=pytest.mark.xfail(
                 strict=True,
+                raises=KnownDefect,
                 reason="delta._code_span cannot span a blank line, so a Zotero title holding one "
                 "puts the title's URL and the reported item's URL back into prose",
             ),
@@ -658,4 +676,5 @@ def test_a_delta_report_cites_nothing_even_without_its_marker(db, library, title
     # ...and the reported URL is really in the text, so [] below means something.
     assert "https://fixturehost.org/reported" in report
 
-    assert extract_urls(report.replace(NO_CAPTURE_MARKER, "", 1)) == []
+    with known_defect():
+        assert extract_urls(report.replace(NO_CAPTURE_MARKER, "", 1)) == []
