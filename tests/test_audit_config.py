@@ -153,13 +153,22 @@ def test_empty_environment_names_all_three():
 
 
 def test_empty_string_counts_as_missing():
+    field_of = {
+        "ZOTERO_API_KEY": "api_key",
+        "ZOTERO_LIBRARY_ID": "library_id",
+        "ZOTERO_WEBSOURCES_COLLECTION_KEY": "collection_key",
+    }
+    # Every required variable is checked here, not only the ones listed today.
+    assert set(field_of) == set(REQUIRED_VARS)
     for name in REQUIRED_VARS:
         with pytest.raises(ConfigError) as exc:
             load_config({**FULL, name: ""})
         assert str(exc.value) == (
             f"missing required environment variable(s): {name}" + MISSING_TAIL
         ), name
-        assert load_config({**FULL, name: "x"}) is not None
+        # Positive control: a one-character value is not missing, and it is the
+        # value that lands in the field this variable sets.
+        assert getattr(load_config({**FULL, name: "x"}), field_of[name]) == "x", name
 
 
 def test_library_type_defaults_to_user_and_accepts_group():
@@ -184,6 +193,9 @@ def test_missing_vars_are_reported_before_a_bad_library_type():
     with pytest.raises(ConfigError) as exc2:
         load_config({**FULL, "ZOTERO_LIBRARY_TYPE": "nonsense"})
     assert str(exc2.value) == "ZOTERO_LIBRARY_TYPE must be 'user' or 'group', got 'nonsense'"
+    # Positive control: the same complete environment with a valid type loads,
+    # so the refusal above is the type's alone.
+    assert load_config({**FULL, "ZOTERO_LIBRARY_TYPE": "group"}).library_type == "group"
 
 
 def test_load_config_without_argument_reads_os_environ(monkeypatch, tmp_path):

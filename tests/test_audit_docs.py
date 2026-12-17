@@ -1222,6 +1222,20 @@ def test_snapshot_verify_refuses_snapshot_only_flags(tmp_path: Path) -> None:
     )
     assert proc.returncode == 2
     assert "--dry-run cannot be combined with --verify" in proc.stderr
+    # Positive control: each flag alone passes argument checking and goes on to
+    # load the configuration, which this sandbox has none of. So the refusal
+    # above is the combination's, not either flag's.
+    for alone in ("--verify", "--dry-run"):
+        run = subprocess.run(
+            [sys.executable, str(SCRIPTS / "snapshot_pages.py"), alone],
+            env=clean_env(tmp_path / alone.strip("-") / "state"),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert run.returncode == 1, (alone, run.stderr[-300:])
+        assert "cannot be combined" not in run.stderr, alone
+        assert "missing required environment variable(s)" in run.stderr, alone
 
 
 def _health(state: Path, *args: str) -> subprocess.CompletedProcess:
