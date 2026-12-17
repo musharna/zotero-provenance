@@ -250,6 +250,82 @@ def test_an_undecodable_punycode_host_is_looked_for_as_spelled() -> None:
     assert claim_for("Dose response flattens, per nothing.", raw) == ""
 
 
+@pytest.mark.parametrize("entity", ["&#11;", "&#x7f;", "&#1;", "&#xfdd0;", "&#x1fffe;"])
+def test_a_reference_html_would_drop_does_not_shift_the_url(entity) -> None:
+    """`html.unescape` decodes these references to "", so the rewritten text
+    lost a character the offsets still counted: every span after it pointed one
+    place off, and a URL found only in the rewritten text got no claim (or the
+    wrong one). markdown-it never drops a reference: in a link it keeps an
+    invalid one as written, and in prose it reads it as U+FFFD."""
+    message = f"Earlier text. Dose response flattens {entity}at [the café study](https://fixturehost.org/café) today.\nNext."
+    (raw,) = extract_urls(message)
+    assert raw not in message, "precondition: found only in the rewritten text"
+    assert claim_for(message, raw) == (
+        f"Dose response flattens {entity}at [the café study](https://fixturehost.org/café) today."
+    )
+    # Positive control: the same sentence without the reference.
+    plain = message.replace(entity, "")
+    assert claim_for(plain, raw) == (
+        "Dose response flattens at [the café study](https://fixturehost.org/café) today."
+    )
+
+
+def test_an_invalid_reference_inside_a_url_is_read_as_the_extractor_reads_it() -> None:
+    """In prose, markdown-it reads `&#11;` as U+FFFD and the bare URL comes out
+    holding it; in a link destination it keeps the reference as written. Each
+    spelling must still lead back to its sentence."""
+    prose = "Dose response flattens at https://fixturehost.org/a&#11;b today.\nNext."
+    (raw,) = extract_urls(prose)
+    assert raw == "https://fixturehost.org/a\ufffdb", "precondition: the extractor's spelling"
+    assert (
+        claim_for(prose, raw) == "Dose response flattens at https://fixturehost.org/a&#11;b today."
+    )
+    # Positive control: in a link, the extractor keeps the reference verbatim.
+    link = "Dose response flattens at [the study](https://fixturehost.org/a&#11;b) today."
+    (raw,) = extract_urls(link)
+    assert raw == "https://fixturehost.org/a&#11;b"
+    assert claim_for(link, raw) == link
+
+
+@pytest.mark.parametrize(
+    "destination",
+    [
+        "https://café.fixturehost.org/café",  # IDN host and non-ASCII path
+        "https://café.fixturehost.org/a&#11;b",  # IDN host and a kept reference
+        "https://café.fixturehost.org/a b",  # IDN host and a space (in <...>)
+    ],
+)
+def test_an_idn_host_with_a_rewritten_path_still_finds_its_sentence(destination) -> None:
+    """The host was looked for punycode-decoded and the path as the extractor
+    encoded it, but never both at once: a link with an IDN host AND any other
+    rewrite got no claim."""
+    message = f"Dose response flattens in [the study](<{destination}>) for adults.\nNext."
+    (raw,) = extract_urls(message)
+    assert "xn--" in raw and raw not in message, "precondition: both rewrites apply"
+    assert (
+        claim_for(message, raw)
+        == f"Dose response flattens in [the study](<{destination}>) for adults."
+    )
+    # Positive control: the IDN host alone was always found.
+    alone = "Dose response flattens in [the study](https://café.fixturehost.org/p)."
+    assert claim_for(alone, extract_urls(alone)[0]) == alone
+
+
+def test_an_autolink_is_spelled_literally_then_encoded() -> None:
+    """An autolink `<...>` is taken literally (no reference or escape is
+    decoded) and then encoded, so with an IDN host the extractor's spelling
+    matched neither the prose nor the link-destination rewrite."""
+    message = "Dose response flattens per <https://café.fixturehost.org/a&#x41;b> today.\nNext."
+    (raw,) = extract_urls(message)
+    assert raw == "https://xn--caf-dma.fixturehost.org/a&#x41;b", "precondition"
+    assert claim_for(message, raw) == message.split("\n")[0]
+    # Positive control: the same URL as a link destination decodes the reference.
+    link = "Dose response flattens per [it](https://café.fixturehost.org/a&#x41;b) today."
+    (raw,) = extract_urls(link)
+    assert raw == "https://xn--caf-dma.fixturehost.org/aAb"
+    assert claim_for(link, raw) == link
+
+
 def test_an_empty_url_appears_in_no_sentence() -> None:
     """`"".find` is 0 in every string, so an empty URL was "found" at the start
     and the message's first sentence returned as its claim."""
@@ -393,7 +469,11 @@ def test_search_treats_percent_and_underscore_as_text(db) -> None:
 
 
 def _has_control(s: str) -> bool:
-    return any(unicodedata.category(c) == "Cc" or c in "‪‫‬‭‮⁦⁧⁨⁩" for c in s)
+    return any(
+        unicodedata.category(c) == "Cc"
+        or c in "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+        for c in s
+    )
 
 
 def test_format_claims_does_not_emit_terminal_escapes(db) -> None:
@@ -402,7 +482,7 @@ def test_format_claims_does_not_emit_terminal_escapes(db) -> None:
     could retitle the terminal or write the clipboard when the claims were
     merely LISTED. A bidi override likewise reorders what the reader sees."""
     url = "https://fixturehost.org/p"
-    message = f"Ants \x1b]52;c;cm0gLXJmIH4=\x07recruit\x1b[2J nestmates ‮per {url}."
+    message = f"Ants \x1b]52;c;cm0gLXJmIH4=\x07recruit\x1b[2J nestmates \u202eper {url}."
     claim = claim_for(message, url)
     assert "\x1b" in claim, "precondition: the escape reaches storage"
     assert _record(db, claim, url=url, now="2026-08-27T00:00:00")

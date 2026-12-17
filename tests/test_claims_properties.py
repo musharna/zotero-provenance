@@ -35,13 +35,14 @@ MARKER = " […]"
 # sentence boundary. Generated messages are built from these.
 WORDS = [
     "ants", "recruit", "nestmates", "Fig.", "e.g.", "Résumé", "蚂蚁", "naïve",
-    "50%", "a_b", "x\\y", "&amp;", "&#x41;", "(see", "below)", "—", "it's",
-    "‮flip", "\x1bbad", "\x07", "🐜", "?", "!", ".", ",", ";", ":",
+    "50%", "a_b", "x\\y", "&amp;", "&#x41;", "&#11;", "&#x7f;", "&#xfdd0;", "&bogus;",
+    "(see", "below)", "—", "it's",
+    "\u202eflip", "\x1bbad", "\x07", "🐜", "?", "!", ".", ",", ";", ":",
 ]  # fmt: skip
 SEPARATORS = [" ", " ", " ", "  ", "\t", "\n", ". ", "! ", "? ", ".\n", "\n\n", "\r\n"]
 URL_PATHS = [
     "paper", "paper-v2", "a.b/c.html", "café", "a?x=1&y=2", "x_y", "Mercury_(planet)",
-    "2101.00001", "2101.00001v2", "%41", "~u/doc", "a,b", "",
+    "2101.00001", "2101.00001v2", "%41", "~u/doc", "a,b", "a&#11;b", "a&#x41;b", "",
 ]  # fmt: skip
 URL_FORMS = [
     "{u}", "[the study]({u})", "<{u}>", "**[label]({u})**", "({u})", "{u}.", '"{u}"',
@@ -121,9 +122,57 @@ def test_a_claim_is_one_bounded_line_of_folded_text() -> None:
             assert claim.endswith(MARKER)
 
 
+def _extracted_from(written: str) -> set[str]:
+    """What the real extractor makes of `written` as prose, a link and an autolink.
+
+    An oracle that shares nothing with `claims._locate`: if `_locate` picks a
+    span that is not the URL, the extractor will not read `raw` out of it."""
+    return {
+        written,
+        *extract_urls(written),
+        *extract_urls(f"<{written}>"),
+        *extract_urls(f"[x](<{written}>)"),
+        *extract_urls(f"[x]({written})"),
+    }
+
+
+def test_the_located_span_is_the_url_as_the_extractor_reads_it() -> None:
+    """Checked against the extractor, not against `_locate` itself: the text
+    `_locate` returns for an extracted URL reads back as that URL."""
+    checked = rewritten = 0
+    for message, raw, extracted in CASES:
+        if not extracted:
+            continue
+        span = claims._locate(message, raw)
+        assert span is not None, (message, raw)
+        written = message[span[0] : span[1]]
+        assert raw in _extracted_from(written), (message, raw, written)
+        checked += 1
+        rewritten += written != raw
+    # Positive controls: many spans checked, and many of them found only by
+    # rewriting, which is where an offset error would show.
+    assert checked > 500 and rewritten > 100, (checked, rewritten)
+
+
+def test_the_rewritten_text_maps_every_unit_back_to_the_message() -> None:
+    """`_rewritten`'s offsets have one entry per rewritten character plus its
+    end, start at 0, end at len(message), and the unit edges increase strictly:
+    a unit that decoded to nothing would break the first rule."""
+    for message in MESSAGES + EDGE_MESSAGES:
+        for decode, encode in claims._WRITTEN_AS:
+            text, offsets = claims._rewritten(message, decode, encode)
+            assert len(offsets) == len(text) + 1, (message, encode)
+            edges = [o for o in offsets if o >= 0]
+            assert offsets[-1] == len(message)
+            if message:
+                assert offsets[0] == 0
+            assert edges == sorted(set(edges)), (message, encode)
+
+
 def test_an_untruncated_claim_contains_the_url_as_written_and_is_a_fixed_point() -> None:
     """The claim is the sentence the URL is IN: it holds the URL as the message
-    wrote it, and finding the claim of the claim gives the claim back."""
+    wrote it, and finding the claim of the claim gives the claim back. The span
+    used here is checked against the extractor by the test above."""
     checked = 0
     for message, raw, extracted in CASES:
         claim = claim_for(message, raw)
@@ -272,7 +321,10 @@ def test_search_is_an_ascii_case_insensitive_substring_match(db) -> None:
 
 
 def _is_control(c: str) -> bool:
-    return unicodedata.category(c) == "Cc" or c in "‪‫‬‭‮⁦⁧⁨⁩"
+    return (
+        unicodedata.category(c) == "Cc"
+        or c in "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+    )
 
 
 def test_formatted_lines_carry_no_control_characters(db) -> None:

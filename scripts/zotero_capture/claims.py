@@ -22,7 +22,6 @@ thing that can be wrong about a source, filed under provenance.
 
 from __future__ import annotations
 
-import html
 import re
 import sqlite3
 import unicodedata
@@ -31,6 +30,9 @@ from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
+
+from markdown_it.common.entities import entities as _MD_ENTITIES
+from markdown_it.common.utils import isValidEntityCode, unescapeAll
 
 from .sqlite_cache import _connect
 
@@ -94,8 +96,33 @@ def _encoded(unit: str, following: str) -> str:
     return "".join(out)
 
 
-@lru_cache(maxsize=2)
-def _rewritten(message: str, encode: bool) -> tuple[str, array[int]]:
+def _decoded_reference(reference: str, in_destination: bool) -> str:
+    """A character reference (`&amp;`, `&#11;`) as markdown-it reads it.
+
+    Its rules, not the HTML parser's: `html.unescape` turns a control or
+    noncharacter reference into "", and a unit that decodes to nothing leaves
+    an offset with no character behind it, so every later span is misplaced.
+    markdown-it never drops one: a link destination keeps an invalid reference
+    as written, and prose reads it as U+FFFD.
+    """
+    if in_destination:
+        return unescapeAll(reference)
+    name = reference[1:-1]
+    if name.startswith("#"):
+        code = int(name[2:], 16) if name[1] in "xX" else int(name[1:])
+        return chr(code) if isValidEntityCode(code) else "\ufffd"
+    return _MD_ENTITIES.get(name, reference)
+
+
+# Where a URL was written decides how the extractor spells it: in prose,
+# references and backslash escapes are decoded; in a link destination, decoded
+# and then encoded; in an autolink `<...>`, taken literally and then encoded.
+# Each pair is (decode, encode).
+_WRITTEN_AS = ((True, False), (True, True), (False, True))
+
+
+@lru_cache(maxsize=len(_WRITTEN_AS))
+def _rewritten(message: str, decode: bool, encode: bool) -> tuple[str, array[int]]:
     """`message` as the extractor would spell it, and where each part came from.
 
     Returns the rewritten text and, for each of its indices (and its end), the
@@ -108,10 +135,10 @@ def _rewritten(message: str, encode: bool) -> tuple[str, array[int]]:
     i = 0
     while i < len(message):
         char, width = message[i], 1
-        entity = _ENTITY.match(message, i) if char == "&" else None
+        entity = _ENTITY.match(message, i) if decode and char == "&" else None
         if entity is not None:
-            char, width = html.unescape(entity.group()), entity.end() - i
-        elif char == "\\" and i + 1 < len(message) and message[i + 1] in _ASCII_PUNCT:
+            char, width = _decoded_reference(entity.group(), encode), entity.end() - i
+        elif decode and char == "\\" and i + 1 < len(message) and message[i + 1] in _ASCII_PUNCT:
             char, width = message[i + 1], 2
         if encode:
             char = _encoded(char, message[i + width : i + width + 2])
@@ -188,11 +215,18 @@ def _locate(message: str, raw_url: str) -> tuple[int, int] | None:
     ):
         return first
 
+    # The encoded text percent-encodes an IDN host where the extractor
+    # punycoded it, so it is searched for the decoded host encoded the same
+    # way; the encoder keeps an existing escape, so the path is unchanged.
+    by_text = {
+        False: spellings,
+        True: list(dict.fromkeys([*spellings, _encoded(spellings[-1], "")])),
+    }
     whole: list[tuple[int, int]] = []
     rewritten: list[tuple[int, int]] = []
-    for encode in (False, True):
-        text, offsets = _rewritten(message, encode)
-        for spelling in spellings:
+    for decode, encode in _WRITTEN_AS:
+        text, offsets = _rewritten(message, decode, encode)
+        for spelling in by_text[encode]:
             at = text.find(spelling)
             while at >= 0:
                 start, end = offsets[at], offsets[at + len(spelling)]

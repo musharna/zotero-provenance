@@ -115,7 +115,11 @@ anything was changed. Only `claims.py` changed.
   decodes entities (`&amp;`), drops backslash escapes (`\_`) and punycodes an
   IDN host, so the URL capture is handed is not in the text. The claim was
   silently skipped: no error, just `claims_recorded` one short. The message is
-  now also searched as the extractor would spell it.
+  now also searched as the extractor would spell it in each place a URL can be
+  written (prose, a link destination, an autolink), with character references
+  decoded by markdown-it's own rules: `html.unescape` drops a reference such as
+  `&#11;` that markdown-it keeps or reads as U+FFFD, which would have misplaced
+  every later span.
 - **Half of a surrogate pair cost the claim.** A transcript is JSON, which can
   carry one; sqlite refused to encode it and the claim was lost to a
   `claim_link` error. It is stored as U+FFFD.
