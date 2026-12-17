@@ -36,6 +36,7 @@ from zotero_capture.sqlite_cache import (
     dequeue_retry,
     enqueue_retry,
     init_db,
+    insert_url,
     lookup_url,
     retry_queue_depth,
     retry_queue_entries,
@@ -200,10 +201,22 @@ class _Failure:
         self.url = url
 
 
+def _captured(db: Path):
+    """A clean replay: like capture_message, it leaves the item indexed. The
+    drain checks the index, because an outcome with no errors is also what a
+    refused capture, or one that filed a different URL, returns."""
+
+    def replay(entry):
+        insert_url(db, entry["url_canonical"], "NEWKEY", date(2026, 5, 5))
+        return _Outcome()
+
+    return replay
+
+
 def test_a_recovered_entry_leaves_the_queue(db: Path) -> None:
     _enqueue(db)
 
-    result = drain(db, replay=lambda entry: _Outcome())
+    result = drain(db, replay=_captured(db))
 
     assert result.recovered_urls == [URL]
     assert retry_queue_depth(db) == 0
@@ -271,7 +284,7 @@ def test_the_report_names_what_was_recovered(db: Path) -> None:
     """Positive control for the report test above."""
     _enqueue(db)
 
-    result = drain(db, replay=lambda entry: _Outcome())
+    result = drain(db, replay=_captured(db))
     body = "\n".join(format_drain_report(result, dry_run=False))
 
     assert f"recovered: {URL}" in body, body

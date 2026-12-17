@@ -217,11 +217,21 @@ def test_a_row_whose_claim_never_completed_is_dropped_without_a_zotero_call(tmp_
         conn.row_factory = sqlite3.Row
         return conn
 
+    # The row has to exist for "dropped" to be true. Without it this test
+    # counted a drop that removed nothing, which is the misreport PR #82's
+    # review found: a step is row_only only once its row is gone.
+    with closing(connect(db)) as conn:
+        conn.execute(
+            "INSERT INTO url_index (url_canonical, zotero_key, first_seen, last_seen)"
+            " VALUES ('https://a.example/{X}', '', '2026-01-01', '2026-01-01')"
+        )
     steps = plan_retire([_row("https://a.example/{X}", key="")])
     zotero = _FakeZotero()
     counts = apply_retire(steps, db_path=db, zotero=zotero, connect=connect)
     assert counts == {"trashed": 0, "row_only": 1, "failed": 0, "skipped": 0}
     assert zotero.trashed == []
+    with closing(connect(db)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM url_index").fetchone()[0] == 0
 
 
 def test_every_removed_row_is_journalled_before_it_is_destroyed(tmp_path):
