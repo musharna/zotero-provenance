@@ -87,9 +87,11 @@ def test_a_doi_url_yields_its_doi() -> None:
 
 
 def test_a_preprint_url_yields_its_embedded_doi() -> None:
+    # Without the `v1`: that is the version, and the versioned form is not a
+    # DOI CrossRef or doi.org knows (see tests/test_doi_gate_review.py).
     assert (
         doi_of("https://www.biorxiv.org/content/10.1101/2020.01.01.900001v1")
-        == "10.1101/2020.01.01.900001v1"
+        == "10.1101/2020.01.01.900001"
     )
 
 
