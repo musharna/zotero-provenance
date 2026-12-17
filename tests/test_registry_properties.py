@@ -157,7 +157,14 @@ def _spell(path: Path, rng: random.Random) -> str:
 
 
 def _generate(rng: random.Random, world: dict[str, Path]) -> dict:
-    keys = [KEY, f"{PLUGIN_NAME}@other", "other-plugin@zotero-provenance", "unrelated@x"]
+    # Two `@`s: its plugin part is "zotero-provenance@a", so it is never ours.
+    keys = [
+        KEY,
+        f"{PLUGIN_NAME}@other",
+        f"{PLUGIN_NAME}@a@b",
+        "other-plugin@zotero-provenance",
+        "unrelated@x",
+    ]
     plugins: dict = {}
     for key in rng.sample(keys, rng.randint(0, len(keys))):
         entries = []
@@ -191,12 +198,19 @@ def _accepted_keys(own: Path | None) -> set[str] | None:
     return {f"{plugin}@{market}"} if market else None
 
 
+def _accepts(key: str, keys: set[str] | None) -> bool:
+    """The key rule, written out independently: exact from a cache root, and
+    `<plugin>@<marketplace>` with the plugin part exactly ours from a checkout."""
+    if keys is not None:
+        return key in keys
+    plugin, at, _ = key.rpartition("@")
+    return bool(at) and plugin == PLUGIN_NAME
+
+
 def _expected_stamp(data: dict, resolved: Path, keys: set[str] | None) -> datetime | None:
     stamps = []
     for key, entries in data["plugins"].items():
-        if keys is not None and key not in keys:
-            continue
-        if keys is None and (key.rsplit("@", 1)[0] != PLUGIN_NAME or "@" not in key):
+        if not _accepts(key, keys):
             continue
         for entry in entries:
             if Path(entry["installPath"]).resolve() == resolved:
@@ -238,7 +252,7 @@ def test_generated_registries_hold_every_invariant(tmp_path: Path, seed: int) ->
             named = {
                 Path(e["installPath"]).resolve()
                 for k, es in data["plugins"].items()
-                if (k in keys if keys else k.startswith(f"{PLUGIN_NAME}@"))
+                if _accepts(k, keys)
                 for e in es
             }
             assert resolved in named, label
