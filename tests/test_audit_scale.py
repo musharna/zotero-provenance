@@ -593,13 +593,9 @@ def test_deeply_nested_ghostcite_output_is_reported_unavailable():
     assert deep.findings == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="registry.resolve_pinned catches only OSError/ValueError, so a deeply nested "
-    "installed_plugins.json raises RecursionError instead of (None, None)",
-)
 def test_a_deeply_nested_registry_resolves_to_unknown(tmp_path):
+    # Was a strict xfail: resolve_pinned caught only OSError/ValueError, so this
+    # raised RecursionError. Fixed in registry.py (#95).
     root = tmp_path / "plugin-root"
     root.mkdir()
     registry = tmp_path / "installed_plugins.json"
@@ -611,10 +607,7 @@ def test_a_deeply_nested_registry_resolves_to_unknown(tmp_path):
     assert resolve_pinned(own_root=None, registry_path=registry) == (root.resolve(), None)
 
     registry.write_text(DEEP_JSON)
-    with known_defect(RecursionError):
-        resolved = _on_a_bounded_stack(
-            lambda: resolve_pinned(own_root=None, registry_path=registry)
-        )
+    resolved = _on_a_bounded_stack(lambda: resolve_pinned(own_root=None, registry_path=registry))
     assert resolved == (None, None)
 
 
