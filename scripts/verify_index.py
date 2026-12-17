@@ -39,20 +39,45 @@ from zotero_capture.capture import STALE_CLAIM_S  # noqa: E402
 from zotero_capture.cli import build_client  # noqa: E402
 from zotero_capture.config import load_config  # noqa: E402
 from zotero_capture.logging_setup import configure_cli_logging  # noqa: E402
-from zotero_capture.sqlite_cache import init_db  # noqa: E402
+
+
+# What `compare` and the report read. The last two arrived by migration (0.10.0),
+# so an index no tool has opened since then does not have them.
+_COLUMNS = ("url_canonical", "zotero_key", "pending_key", "first_seen", "claimed_at")
 
 
 def _rows(db_path: Path) -> list[dict]:
-    conn = sqlite3.connect(db_path)
+    """Every index row, read without writing a byte. A file with no table is empty.
+
+    Opened `mode=ro` rather than through `sqlite_cache`, whose `_connect` creates
+    the file, its parent directories and every migration on the way in. That
+    made the module's "Read-only" untrue, and made a mistyped `--db-path` an
+    empty index on disk that reported the whole collection as stranded. A column
+    the index predates reads as '' -- which is what its migration would write.
+    """
+    conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     with closing(conn):
-        return [
-            dict(r)
-            for r in conn.execute(
-                "SELECT url_canonical, zotero_key, pending_key, first_seen,"
-                " claimed_at FROM url_index"
-            )
-        ]
+        have = {r["name"] for r in conn.execute("PRAGMA table_info(url_index)")}
+        if not have:
+            return []
+        cols = ", ".join(c if c in have else f"'' AS {c}" for c in _COLUMNS)
+        return [dict(r) for r in conn.execute(f"SELECT {cols} FROM url_index")]  # nosec B608 - every name interpolated is a literal from _COLUMNS
+
+
+def _non_negative(text: str) -> int:
+    n = int(text)
+    if n < 0:
+        raise argparse.ArgumentTypeError(f"must be 0 or more, got {n}")
+    return n
+
+
+def _span(seconds: float) -> str:
+    if seconds < 3600:
+        return f"{int(seconds // 60)}m"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)}h"
+    return f"{int(seconds // 86400)}d"
 
 
 def claim_age_note(row: dict, *, now: datetime) -> str:
@@ -62,20 +87,28 @@ def claim_age_note(row: dict, *, now: datetime) -> str:
     the same words, and two live rows sat for five and six days under that
     heading. Past STALE_CLAIM_S the claim is not in flight: its POST was cut
     off, and the tool that settles it is named.
+
+    The stamp is a TEXT column nothing validates (capture's `_resolve_claim`
+    already treats an unparseable one as a state that exists), so a stamp this
+    cannot place in time is NAMED, not raised: the note is one line of a report,
+    and one bad row must not cost the rest of it. A naive stamp has no instant
+    to subtract, and a future one has no age; neither is "in flight".
     """
     claimed_at = row.get("claimed_at") or ""
     if not claimed_at:
         return "claimed before 0.10.0; no timestamp"
-    age = (now - datetime.fromisoformat(claimed_at)).total_seconds()
+    try:
+        stamp = datetime.fromisoformat(claimed_at)
+    except ValueError:
+        return f"claimed_at unreadable: {claimed_at!r}"
+    if stamp.tzinfo is None:
+        return f"claimed_at has no timezone: {claimed_at!r}"
+    age = (now - stamp).total_seconds()
+    if age < 0:
+        return f"claimed_at is {_span(-age)} in the future; check the writer's clock"
     if age < STALE_CLAIM_S:
         return f"claimed {int(age)}s ago; in flight"
-    if age < 3600:
-        span = f"{int(age // 60)}m"
-    elif age < 86400:
-        span = f"{int(age // 3600)}h"
-    else:
-        span = f"{int(age // 86400)}d"
-    return f"claimed {span} ago; cut off -- drain_queue settles it"
+    return f"claimed {_span(age)} ago; cut off -- drain_queue settles it"
 
 
 def compare(rows: list[dict], items: list[dict]) -> dict[str, list]:
@@ -85,9 +118,12 @@ def compare(rows: list[dict], items: list[dict]) -> dict[str, list]:
     whose parts do not add up to its population is how "nothing is stranded"
     got said about a set nobody had counted.
     """
+    # Only rows that NAME an item. An unkeyed row is an unfinished claim, and
+    # grouping those under "" matched them all to any item read without a key.
     by_key: dict[str, list[dict]] = defaultdict(list)
     for r in rows:
-        by_key[r["zotero_key"]].append(r)
+        if r["zotero_key"]:
+            by_key[r["zotero_key"]].append(r)
     indexed_urls = {r["url_canonical"] for r in rows}
     pending = {r["pending_key"] for r in rows if not r["zotero_key"] and r["pending_key"]}
     item_keys = {i["key"] for i in items}
@@ -102,6 +138,8 @@ def compare(rows: list[dict], items: list[dict]) -> dict[str, list]:
     }
 
     for it in items:
+        # Read once, the same way for both questions asked of it below.
+        url = (it["url"] or "").strip()
         rows_for_item = by_key.get(it["key"])
         if not rows_for_item:
             # An item nothing indexes. `lookup_url` cannot find it, so the next
@@ -109,13 +147,13 @@ def compare(rows: list[dict], items: list[dict]) -> dict[str, list]:
             # duplicate bucket exists and why it is worth separating.
             if it["key"] in pending:
                 out["orphan_pending_claim"].append(it)
-            elif it["url"] in indexed_urls:
+            elif url in indexed_urls:
                 out["orphan_duplicate"].append(it)
             else:
                 out["orphan_stranded"].append(it)
             continue
         for r in rows_for_item:
-            if (it["url"] or "").strip() != r["url_canonical"]:
+            if url != r["url_canonical"]:
                 out["url_disagreement"].append((r, it))
 
     for r in rows:
@@ -144,14 +182,16 @@ def main(argv: list[str] | None = None) -> int:
     configure_cli_logging()
     p = argparse.ArgumentParser(prog="verify-index")
     p.add_argument("--db-path", default=None)
-    p.add_argument("--show", type=int, default=8, help="examples per section")
+    p.add_argument("--show", type=_non_negative, default=8, help="examples per section")
     p.add_argument("--strict", action="store_true", help="exit 1 if the stores disagree")
     args = p.parse_args(argv)
 
     config = load_config()
     db_path = Path(args.db_path) if args.db_path else config.db_path
-    init_db(db_path)
-    rows = _rows(db_path)
+    # A missing index is still reported as an empty one -- the exit contract is
+    # unchanged -- but it is said, and it is not created.
+    missing = not db_path.is_file()
+    rows = [] if missing else _rows(db_path)
 
     items = []
     with build_client(config, timeout=60.0) as z:
@@ -167,6 +207,8 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     found = compare(rows, items)
+    if missing:
+        print(f"no index file at {db_path}; reading it as empty")
     print(f"index rows: {len(rows)}    collection items: {len(items)}")
 
     sections = [
