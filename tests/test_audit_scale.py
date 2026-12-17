@@ -11,14 +11,14 @@ into `FakeZotero`, an in-memory stand-in for the Web API; every page fetch goes
 through the real `build_fetch_client` (address guard included) with an injected
 resolver, so nothing touches the network or a real library.
 
-Tests marked `xfail(strict=True)` reproduce a defect that is still present, and
-a fix turns each into an XPASS that fails the run until the marker goes. Each
-runs its positive control as a plain `assert` and expresses the defect through
-an exception NOTHING ELSE in the test can raise: `KnownDefect` (raised only by
-`defect_unless`) or, for the JSON-depth cases, the `RecursionError` the code
-under test leaks. A broken control raises `AssertionError`, which the marker
-does not expect, so it is reported as a failure instead of hiding inside the
-known bug.
+Tests marked `xfail(strict=True, raises=KnownDefect)` reproduce a defect that
+is still present, and a fix turns each into an XPASS that fails the run until
+the marker goes. Each runs its positive control as a plain `assert`, and only
+the statement that reproduces the defect runs inside `known_defect(...)`
+(conftest.py): a failed check, or for the JSON-depth cases the
+`RecursionError` the code under test leaks, is re-raised as `KnownDefect`. A
+broken control is not a KnownDefect, so it is reported as a failure instead of
+hiding inside the known bug.
 
 The JSON-depth cases run the decode on a thread with a FIXED stack. On 3.14
 the decoder's depth limit comes from the C stack, not a counter, so the same
@@ -45,7 +45,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from conftest import SCRIPTS_DIR, clean_env
+from conftest import SCRIPTS_DIR, KnownDefect, clean_env, known_defect
 from zotero_capture import capture as cap
 from zotero_capture import health, opjournal, snapshot, staleness, title_fetcher
 from zotero_capture.capture import MAX_REENRICH_PER_RUN, capture_message
@@ -75,19 +75,6 @@ PUBLIC_IP = ipaddress.ip_address("93.184.216.34")
 # 1,000,000 does not -- hence a million, with every decode on STACK_BYTES.
 DEEP_JSON = "[" * 1_000_000
 STACK_BYTES = 8 * 1024 * 1024
-
-
-class KnownDefect(Exception):
-    """The recorded bug is still present. Raised by `defect_unless` and nothing else.
-
-    Deliberately not an AssertionError: a strict xfail matching AssertionError
-    cannot tell its own positive control failing from the defect it tracks.
-    """
-
-
-def defect_unless(holds: bool, detail: str) -> None:
-    if not holds:
-        raise KnownDefect(detail)
 
 
 def _on_a_bounded_stack(fn):
@@ -514,7 +501,8 @@ def test_a_deeply_nested_outline_does_not_drop_the_citations_after_it():
     assert extract_urls(message(9)) == [before, deep, after]
     # One level more, and the outline and everything after it vanish.
     found = extract_urls(message(10))
-    defect_unless(found == [before, deep, after], f"10 levels extracted only {found}")
+    with known_defect():
+        assert found == [before, deep, after], f"10 levels extracted only {found}"
 
 
 def _health_lines(*middle: str) -> list[str]:
@@ -607,7 +595,7 @@ def test_deeply_nested_ghostcite_output_is_reported_unavailable():
 
 @pytest.mark.xfail(
     strict=True,
-    raises=RecursionError,
+    raises=KnownDefect,
     reason="registry.resolve_pinned catches only OSError/ValueError, so a deeply nested "
     "installed_plugins.json raises RecursionError instead of (None, None)",
 )
@@ -623,13 +611,16 @@ def test_a_deeply_nested_registry_resolves_to_unknown(tmp_path):
     assert resolve_pinned(own_root=None, registry_path=registry) == (root.resolve(), None)
 
     registry.write_text(DEEP_JSON)
-    resolved = _on_a_bounded_stack(lambda: resolve_pinned(own_root=None, registry_path=registry))
+    with known_defect(RecursionError):
+        resolved = _on_a_bounded_stack(
+            lambda: resolve_pinned(own_root=None, registry_path=registry)
+        )
     assert resolved == (None, None)
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=RecursionError,
+    raises=KnownDefect,
     reason="staleness.installed_version catches only OSError/ValueError, so a deeply nested "
     "plugin.json raises RecursionError out of capture_message and the message is lost",
 )
@@ -647,9 +638,12 @@ def test_a_deeply_nested_manifest_is_unknown_and_capture_proceeds(tmp_path, tmp_
 
     manifest.write_text(DEEP_JSON)
     # Unreadable means UNKNOWN, which does not refuse: the message is captured.
-    second = _on_a_bounded_stack(
-        lambda: _capture("See https://two.org/b today.", tmp_db, zot.client(), CountingFetcher())
-    )
+    with known_defect(RecursionError):
+        second = _on_a_bounded_stack(
+            lambda: _capture(
+                "See https://two.org/b today.", tmp_db, zot.client(), CountingFetcher()
+            )
+        )
     assert (second.refused, second.urls_new) == (None, 1)
     assert _on_a_bounded_stack(staleness.installed_version) == ""
 
@@ -719,7 +713,8 @@ def test_identifier_resolvers_read_no_more_than_the_page_path_does(case):
     huge_api = CountingStream(head + b"a" * 8_000_000 + tail)
     client = _fetch_client({api_host: (ctype, huge_api)})
     title_fetcher.fetch_title(url, client=client)
-    defect_unless(huge_api.served <= ceiling, f"pulled {huge_api.served} bytes > {ceiling}")
+    with known_defect():
+        assert huge_api.served <= ceiling, f"pulled {huge_api.served} bytes > {ceiling}"
 
 
 class _OpenerWork:
@@ -773,10 +768,10 @@ def test_the_title_stop_condition_is_linear_in_the_bytes_received(monkeypatch):
     assert title_fetcher.fetch_title("https://hostile.org/a", client=client) == (
         "https://hostile.org/a"
     )
-    defect_unless(
-        counter.work <= 8 * len(hostile),
-        f"{counter.work} byte visits for {len(hostile)} bytes received",
-    )
+    with known_defect():
+        assert counter.work <= 8 * len(hostile), (
+            f"{counter.work} byte visits for {len(hostile)} bytes received"
+        )
 
 
 def _difflib_line_events(fn):
@@ -829,7 +824,8 @@ def test_stable_digest_work_grows_linearly_with_a_repetitive_document():
     assert n_uniform == size // snapshot.CHUNK_MAX
     work, stable = _difflib_line_events(lambda: snapshot.stable_digest(uniform, uniform))
     assert stable.covers_bytes == size
-    defect_unless(work <= 50 * n_uniform, f"{work} difflib line events for {n_uniform} units")
+    with known_defect():
+        assert work <= 50 * n_uniform, f"{work} difflib line events for {n_uniform} units"
 
 
 def _peak_bytes(fn) -> tuple[int, object]:
@@ -882,4 +878,5 @@ def test_reading_a_long_journal_for_interrupted_runs_takes_bounded_memory(tmp_pa
 
     peak, unfinished = _peak_bytes(lambda: opjournal.unfinished_operations(db))
     assert [(op["op_id"], op["steps"]) for op in unfinished] == [("op1234", 4)]
-    defect_unless(peak <= bound, f"peak {peak} bytes > {bound}")
+    with known_defect():
+        assert peak <= bound, f"peak {peak} bytes > {bound}"
