@@ -358,6 +358,47 @@ def test_extract_urls_emits_only_storable_urls_on_fuzzed_messages():
     assert emitted > 300
 
 
+def test_site_of_is_the_host_not_the_authority():
+    """`site_of` cut `netloc` at its first colon, so userinfo became the site
+    and an IPv6 literal became "[2606". Found by the base-href fuzz below once
+    it checked its answers against an oracle instead of the function's own
+    two return values."""
+    # Positive controls: the ordinary shapes, which never changed.
+    assert up.site_of("https://www.fixturehost.org/a") == "fixturehost.org"
+    assert up.site_of("https://FixtureHost.ORG:8443/a") == "fixturehost.org"
+    assert up.site_of("https://localhost/a") == "localhost"
+    assert up.site_of("https://[::1") == ""
+    # The host, whatever the authority carries around it.
+    assert up.site_of("https://user:pw@fixturehost.org:443/x/") == "fixturehost.org"
+    assert up.site_of("https://www.google.com@fixturehost.org/") == "fixturehost.org"
+    assert up.site_of("http://doi.org@/") == ""
+    assert up.site_of("http://[2606:4700:4700::1111]:8443/p") == "2606:4700:4700::1111"
+    assert up.site_of("http://[2606:4700:4700::11]/p") != up.site_of(
+        "http://[2606:4700:4700::1111]/p"
+    )
+    # The caller it decides for: a same-site base is not a foreign claim, and a
+    # foreign one still is, whatever userinfo the answering address carried.
+    answered = "https://user:pw@fixturehost.org:443/x/"
+    assert up.document_disowns(b'<base href="https://fixturehost.org/a/">', answered) == ""
+    assert (
+        up.document_disowns(b'<base href="https://www.google.com/recaptcha/x/">', answered)
+        == "https://www.google.com/recaptcha/x/"
+    )
+
+
+def _site_oracle(url: str) -> str:
+    """The last two labels of the URL's host, written apart from `site_of` so
+    the fuzz below checks the rule rather than restating it."""
+    from urllib.parse import urlsplit
+
+    try:
+        host = urlsplit(url).hostname or ""
+    except ValueError:
+        return ""
+    labels = [x for x in host.split(".") if x]
+    return ".".join(labels[-2:]) if len(labels) >= 2 else host
+
+
 def test_document_disowns_answers_every_fuzzed_base_href():
     """The bot-wall check reads a `<base href>` out of bytes a server sent.
     Whatever is in it, the answer is "" or the declared address."""
@@ -374,12 +415,21 @@ def test_document_disowns_answers_every_fuzzed_base_href():
     )
     assert up.document_disowns(b"<head></head>", "https://fixturehost.org/a") == ""
 
+    # Each answer against the rule itself, not just its range: `document_disowns`
+    # can only return "" or the declared base, so checking that it returned one
+    # of the two would pass with the site comparison inverted or deleted.
+    outcomes = {"disowned": 0, "kept": 0}
     for k, href in enumerate(fuzz_urls(seed=99, n=1500)):
         quoted = href.replace('"', "").replace("'", "")
         head = f'<head><base target=x href="{quoted}"></head>'.encode("utf-8", "surrogatepass")
         answered = _SEED_URLS[k % len(_SEED_URLS)]
-        declared = up.document_disowns(head, answered)
-        assert declared in ("", up.declared_base(head)), (href, declared)
+        base = up.declared_base(head)
+        theirs = _site_oracle(base) if base else ""
+        expected = "" if not theirs or theirs == _site_oracle(answered) else base
+        assert up.document_disowns(head, answered) == expected, (href, answered, expected)
+        outcomes["disowned" if expected else "kept"] += 1
+    # Both answers are exercised, so neither can be the one the loop never asks.
+    assert min(outcomes.values()) > 300, outcomes
 
 
 # --- strict xfail: bare urlsplit in a function that promises None -----------------

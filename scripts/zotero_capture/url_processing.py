@@ -774,13 +774,19 @@ def site_of(url: str) -> str:
 
     An unparseable authority is no site, "": the caller's `not theirs` reads it
     as no claim, which is the same crude direction.
+
+    The HOST, not the authority. Cutting `netloc` at its first colon read
+    `user:pw@fixturehost.org` as the site "user", so a page answered at such an
+    address disowned its own same-site `<base href>` -- the manufactured refusal
+    above -- and cut every IPv6 literal to "[2606", so two different addresses
+    looked like one site.
     """
     parts = split_url(url)
     if parts is None:
         return ""
-    host = parts.netloc.lower().partition(":")[0]
-    parts = [x for x in host.split(".") if x]
-    return ".".join(parts[-2:]) if len(parts) >= 2 else host
+    host = parts.hostname or ""
+    labels = [x for x in host.split(".") if x]
+    return ".".join(labels[-2:]) if len(labels) >= 2 else host
 
 
 def declared_base(head: bytes) -> str:
