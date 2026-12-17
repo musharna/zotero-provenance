@@ -22,16 +22,26 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Callable
 
 from .sqlite_cache import (
     RETRY_MAX_ATTEMPTS,
     RetryEntry,
     dequeue_retry,
+    enqueue_retry,
+    lookup_url,
     retry_queue_entries,
 )
 
 logger = logging.getLogger(__name__)
+
+# What one replay amounted to, for the URL that was queued.
+_RECOVERED = "recovered"
+# Not attempted: deferred to another session's claim, or refused outright.
+_WAITING = "waiting"
+# Attempted and not recovered.
+_FAILED = "failed"
 
 
 @dataclass
@@ -58,7 +68,9 @@ def drain(
     """Retry each queued URL, oldest failure first.
 
     `replay` is injected rather than built here so this stays testable without a
-    Zotero client, and so the caller owns the credentials.
+    Zotero client, and so the caller owns the credentials. It returns what
+    `capture_message` returns; an entry counts as recovered only when that
+    outcome is clean for the URL AND the index now holds a Zotero item for it.
 
     An entry that has already been attempted `RETRY_MAX_ATTEMPTS` times is given
     up on and removed. Retrying forever is the failure mode a bounded queue
@@ -67,6 +79,8 @@ def drain(
     human to look at why. Abandoning is reported, never silent.
     """
     result = DrainResult()
+    # Failed replays whose attempt nobody has counted yet; see _count_attempts.
+    uncounted: list[tuple[RetryEntry, str]] = []
     for entry in retry_queue_entries(db_path, limit=limit):
         result.examined += 1
         url = entry["url_canonical"]
@@ -95,27 +109,89 @@ def drain(
             outcome = replay(entry)
         except Exception as e:  # one bad entry must not abort the pass
             logger.warning("retry raised for %s: %s", url, e)
-            result.still_failing += 1
-            result.still_failing_urls.append(url)
-            continue
+            verdict, why = _FAILED, f"retry raised: {e}"
+        else:
+            verdict, why = _judge(db_path, url, outcome)
 
-        # capture_message re-queues its own failures, incrementing the attempt
-        # count as it goes, so a still-failing entry needs nothing done to it
-        # here. Only a clean run earns a dequeue.
-        errors = getattr(outcome, "errors", None) or []
-        deferred = getattr(outcome, "urls_deferred", None) or []
-        if any(getattr(e, "url", None) == url for e in errors) or url in deferred:
-            # A deferral is not a failure and not a recovery: the claim is
-            # inside its window and will be settled by a later pass. Leaving
-            # the entry alone (no attempt counted) is the only honest move.
-            result.still_failing += 1
-            result.still_failing_urls.append(url)
+        if verdict == _RECOVERED:
+            dequeue_retry(db_path, url)
+            result.recovered += 1
+            result.recovered_urls.append(url)
             continue
+        if verdict == _FAILED:
+            uncounted.append((entry, why))
+        result.still_failing += 1
+        result.still_failing_urls.append(url)
 
-        dequeue_retry(db_path, url)
-        result.recovered += 1
-        result.recovered_urls.append(url)
+    if uncounted:
+        _count_attempts(db_path, uncounted)
     return result
+
+
+def _judge(db_path, url: str, outcome: object) -> tuple[str, str]:
+    """What one replay amounted to for `url`, and why, when it was not recovered.
+
+    "No error reported for this URL" is not evidence that it was written. A
+    refused capture returns before extracting anything, and a replay can file a
+    different URL than the one queued (the drain replays the canonical form as
+    a bare message, and extraction may trim it), so both read as clean while
+    nothing owed was written. Recovered therefore needs the index to hold a
+    Zotero item for this exact URL.
+    """
+    errors = getattr(outcome, "errors", None) or []
+    deferred = getattr(outcome, "urls_deferred", None) or []
+    refused = getattr(outcome, "refused", None)
+    if url in deferred:
+        # A deferral is not a failure and not a recovery: the claim is inside
+        # its window and will be settled by a later pass. Leaving the entry
+        # alone (no attempt counted) is the only honest move.
+        return _WAITING, ""
+    if refused:
+        # Nothing was attempted, and the cause is the running root or the
+        # index binding, not this entry: counting it would let one drain from a
+        # stale root walk the whole queue to abandonment. capture_message has
+        # already logged the reason.
+        return _WAITING, ""
+    for e in errors:
+        if getattr(e, "url", None) == url:
+            # capture_message logged it already.
+            return _FAILED, str(getattr(e, "message", "") or getattr(e, "code", ""))
+    if getattr(outcome, "urls_seen", None) == 0 and getattr(outcome, "urls_excluded", 0):
+        # The URL has since been excluded. Dropping it is deliberate: a drain
+        # must not force in a source the rules now refuse.
+        return _RECOVERED, ""
+    row = lookup_url(db_path, url)
+    if row is None or not row["zotero_key"]:
+        why = "the replay reported no error, but no Zotero item is indexed for this URL"
+        logger.warning("retry did not recover %s: %s", url, why)
+        return _FAILED, why
+    return _RECOVERED, ""
+
+
+def _count_attempts(db_path, uncounted: list[tuple[RetryEntry, str]]) -> None:
+    """Count the attempt for each failed replay that nothing else counted.
+
+    capture_message re-queues a Zotero API error itself, which increments the
+    entry, but not a replay that raised, an unexpected error, or a replay that
+    wrote nothing for the URL. Those were retried by every drain for ever and
+    never reached RETRY_MAX_ATTEMPTS. An entry whose count already moved, or
+    that is no longer queued, was settled by someone else and is left alone.
+    """
+    now = datetime.now(timezone.utc).isoformat()
+    current = {e["url_canonical"]: e["attempts"] for e in retry_queue_entries(db_path)}
+    for entry, why in uncounted:
+        url = entry["url_canonical"]
+        if current.get(url) != entry["attempts"]:
+            continue
+        enqueue_retry(
+            db_path,
+            url_canonical=url,
+            project=entry["project"],
+            context=entry["context"],
+            seen_date=entry["seen_date"],
+            error=why or entry["last_error"],
+            now=now,
+        )
 
 
 def format_drain_report(result: DrainResult, *, dry_run: bool) -> list[str]:
