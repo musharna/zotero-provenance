@@ -11,10 +11,12 @@ still drives the REAL `ZoteroClient` -- its status handling, its error text and
 its retry loops -- rather than a MagicMock that would only echo the test's own
 belief about them.
 
-Tests marked `xfail(strict=True)` reproduce a real bug in the current code. Each
-one puts its positive control FIRST, so the only assertion that can fail is the
-one the reason names; strict means the mark turns red the moment the bug is
-fixed, so it cannot outlive the defect.
+Tests marked `xfail(strict=True, raises=KnownDefect)` reproduce a real bug in
+the current code. Each puts its positive control FIRST as a plain `assert`, and
+only the statement that reproduces the defect runs inside `known_defect(...)`
+(conftest.py), so a broken control is a failure, not the known bug. Strict
+means the mark turns red the moment the bug is fixed, so it cannot outlive the
+defect.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from conftest import KnownDefect, known_defect
 import zotero_capture.capture as cap
 import zotero_capture.cli as cli
 import zotero_capture.health_cli as health_cli
@@ -406,6 +409,7 @@ def test_triage_of_a_deleted_item_fails_loudly_with_the_key(tmp_path, monkeypatc
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="cli.main dispatches triage on `if args.triage:`, so `--triage ''` runs a capture and exits 0",
 )
 def test_an_empty_triage_url_is_refused_not_run_as_a_capture(tmp_path, monkeypatch, capsys):
@@ -429,7 +433,8 @@ def test_an_empty_triage_url_is_refused_not_run_as_a_capture(tmp_path, monkeypat
     monkeypatch.setattr("sys.stdin", io.StringIO(""))
     rc = cli.main(["--triage", ""])
     captures_after = len([e for e in _events(tmp_path) if "urls_seen" in e])
-    assert (rc, captures_after) == (2, captures_before)
+    with known_defect():
+        assert (rc, captures_after) == (2, captures_before)
 
 
 def test_worker_deadline_override_accepts_digits_and_ignores_junk(monkeypatch):
@@ -440,6 +445,7 @@ def test_worker_deadline_override_accepts_digits_and_ignores_junk(monkeypatch):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="cli._worker_deadline guards int() with str.isdigit(), which accepts '²', so int() raises ValueError in the worker",
 )
 def test_worker_deadline_override_ignores_a_digit_that_is_not_decimal(monkeypatch):
@@ -449,7 +455,8 @@ def test_worker_deadline_override_ignores_a_digit_that_is_not_decimal(monkeypatc
     monkeypatch.setenv("ZOTERO_CAPTURE_WORKER_DEADLINE_S", "45")
     assert cli._worker_deadline() == 45
     monkeypatch.setenv("ZOTERO_CAPTURE_WORKER_DEADLINE_S", "²")
-    assert cli._worker_deadline() == cli.WORKER_DEADLINE_S
+    with known_defect(ValueError):
+        assert cli._worker_deadline() == cli.WORKER_DEADLINE_S
 
 
 # --- capture_message: how each per-URL failure is classified ----------------
@@ -478,6 +485,7 @@ def test_a_refused_post_is_named_classified_and_queued(db):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="capture.py enqueues a failed POST twice (issued branch, then ZoteroError branch): one failure counts 2 of RETRY_MAX_ATTEMPTS",
 )
 def test_one_failed_post_counts_one_retry_attempt(db):
@@ -491,11 +499,13 @@ def test_one_failed_post_counts_one_retry_attempt(db):
 
     assert result.urls_new == 1  # positive control: OTHER landed
     assert [e["url_canonical"] for e in retry_queue_entries(db)] == [URL]
-    assert retry_queue_entries(db)[0]["attempts"] == 1
+    with known_defect():
+        assert retry_queue_entries(db)[0]["attempts"] == 1
 
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="a Zotero timeout on a recurring URL is code 'unexpected' and never queued; only ZoteroError is queued, and the client does not wrap httpx errors",
 )
 def test_a_timed_out_retag_is_queued_like_any_other_failed_write(db):
@@ -514,13 +524,15 @@ def test_a_timed_out_retag_is_queued_like_any_other_failed_write(db):
 
     assert "seen:2026-05-06" in lib.tags(other_key)  # positive control
     assert [(e.url, e.message) for e in result.errors] == [(URL, "timed out")]
-    assert [(e["url_canonical"], e["seen_date"]) for e in retry_queue_entries(db)] == [
-        (URL, "2026-05-06")
-    ]
+    with known_defect():
+        assert [(e["url_canonical"], e["seen_date"]) for e in retry_queue_entries(db)] == [
+            (URL, "2026-05-06")
+        ]
 
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="capture.py discards enqueue_retry's False on the issued-POST path, so a full queue drops a timed-out POST without 'retry_queue_full'",
 )
 def test_a_full_queue_is_reported_when_an_issued_post_times_out(db):
@@ -544,7 +556,8 @@ def test_a_full_queue_is_reported_when_an_issued_post_times_out(db):
 
     assert result.urls_new == 1  # positive control: OTHER landed
     assert (result.errors[0].url, result.errors[0].message) == (URL, "timed out")
-    assert [e.code for e in result.errors] == ["unexpected", "retry_queue_full"]
+    with known_defect():
+        assert [e.code for e in result.errors] == ["unexpected", "retry_queue_full"]
 
 
 @pytest.mark.parametrize(
@@ -814,6 +827,7 @@ def test_fetch_title_turns_transport_failures_into_the_url_sentinel():
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="title_fetcher._github_title returns a non-str full_name, and _clean_title raises TypeError outside fetch_title's try",
 )
 def test_fetch_title_returns_the_url_for_a_malformed_github_payload():
@@ -824,7 +838,7 @@ def test_fetch_title_returns_the_url_for_a_malformed_github_payload():
     is recorded as 'unexpected', but not queued, so the citation is lost."""
     with _github({"full_name": "octo/repo"}) as c:
         assert fetch_title("https://github.com/octo/repo", client=c) == "octo/repo"
-    with _github({"full_name": 42}) as c:
+    with _github({"full_name": 42}) as c, known_defect(TypeError):
         assert fetch_title("https://github.com/octo/repo", client=c) == (
             "https://github.com/octo/repo"
         )
@@ -940,6 +954,7 @@ def test_a_junk_health_window_falls_back_to_the_default(monkeypatch):
 @pytest.mark.parametrize("raw", ["inf", "nan"])
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="health_cli._window catches only ValueError from float(); 'inf'/'nan' parse, then timedelta() raises and the SessionStart check crashes",
 )
 def test_a_non_finite_health_window_does_not_crash_the_check(tmp_path, monkeypatch, raw):
@@ -951,7 +966,9 @@ def test_a_non_finite_health_window_does_not_crash_the_check(tmp_path, monkeypat
     monkeypatch.setenv("ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS", "abc")
     assert health_cli.main([]) == 0  # positive control: junk falls back
     monkeypatch.setenv("ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS", raw)
-    assert health_cli.main([]) == 0
+    # inf raises OverflowError from timedelta(), nan raises ValueError.
+    with known_defect(OverflowError, ValueError):
+        assert health_cli.main([]) == 0
 
 
 # --- the index ----------------------------------------------------------------
