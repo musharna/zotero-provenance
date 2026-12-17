@@ -279,6 +279,19 @@ All five reproduced on 0.66.0 before anything was changed.
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
 
+### A `seen:` tag with a trailing newline counted as a sighting
+
+The new `no-dollar-anchored-match` hook (musharna/repo-template#70) flagged
+four whole-value patterns ending in `$`, which also matches before a final
+newline. All four now end in `\Z`.
+
+- **`seen_dates` read `seen:2026-12-01\n` as a sighting** on 2026-12-01. A tag
+  is a string from Zotero's API, and `_has_tag` already compared tags by
+  equality; the date pattern now agrees with it. Seen failing on the old pattern.
+- **The DOI path check, the GitHub repo-slug check and the version check
+  cannot change answer.** `urlsplit` removes newlines from a URL before the
+  path is read, and a version is `strip()`ped before it is matched.
+
 ### `move_url` could still move one store without the other
 
 All four reproduced on 0.66.0 before anything was changed

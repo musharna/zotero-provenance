@@ -631,7 +631,7 @@ def _is_real_hostname(host: str) -> bool:
 
 # A DOI is a registrant prefix "10." plus four or more digits, then "/", then a
 # suffix that must not be empty. Anything else on doi.org names no document.
-DOI_PATH_RE = re.compile(r"^10\.\d{4,9}/\S+$")
+DOI_PATH_RE = re.compile(r"^10\.\d{4,9}/\S+\Z")
 
 # The hosts that resolve a DOI. ONE definition: the title resolver and the DOI
 # gate each kept their own list, and this one was shorter, so a malformed
