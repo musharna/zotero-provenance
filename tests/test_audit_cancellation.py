@@ -7,10 +7,13 @@ append. These tests pin what is on disk afterwards, with exact values, and each
 one carries a positive control: the same path, uninterrupted or interrupted in
 the way the code already handles, ending in the state the code promises.
 
-Tests marked `xfail(strict=True)` reproduce a defect in the current code. Each
-was run with `--runxfail` and seen to fail on its defect assertion, after its
+Tests marked `xfail(strict=True, raises=KnownDefect)` reproduce a defect in the
+current code; only the statement that shows the defect runs inside
+`known_defect()`, so a failing positive control is a real failure, not XFAIL.
+Each was run with `--runxfail` and seen to fail with KnownDefect, after its
 positive control had passed. When the defect is fixed the test XPASSes, strict
-turns that red, and the marker comes off.
+turns that red, and the marker comes off (the torn-journal test below already
+lost its marker that way, to master's 6a26033).
 
 No Zotero library is touched. Zotero is a fake object, an `httpx.MockTransport`
 or a loopback socket that never answers; titles come from a lambda.
@@ -32,6 +35,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from conftest import KnownDefect, known_defect
 
 import zotero_capture.capture as capture_mod
 import zotero_capture.cli as cli
@@ -250,6 +254,7 @@ def _slow_fetcher(fetched: list[str]) -> Callable[[str], str]:
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason=(
         "capture.py:441: a release_url that raises inside the except-BaseException "
         "cleanup replaces the worker-deadline HookTerminated with an Exception, the "
@@ -279,8 +284,9 @@ def test_a_failed_release_does_not_swallow_the_worker_deadline(
     db = _fresh_db(tmp_path, "cut")
     fetched = []
     z = _FakeZotero()
-    with _real_deadline(0.2), pytest.raises(cli.HookTerminated):
-        _capture(db, z, _slow_fetcher(fetched), TWO_URLS)
+    with known_defect(pytest.fail.Exception):
+        with _real_deadline(0.2), pytest.raises(cli.HookTerminated):
+            _capture(db, z, _slow_fetcher(fetched), TWO_URLS)
     assert fetched == [URL_A]
     assert z.posted == []
 
@@ -290,6 +296,7 @@ def test_a_failed_release_does_not_swallow_the_worker_deadline(
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason=(
         "capture.py:460: an interrupt after post_webpage_item returned but before "
         "set_zotero_key committed leaves the claim pending with no retry-queue entry, "
@@ -321,7 +328,8 @@ def test_an_interrupt_after_the_post_returned_still_queues_the_claim(
     assert z.posted == [URL_A]
     row = lookup_url(db, URL_A)
     assert row is not None and row["zotero_key"] == "" and len(row["pending_key"]) == 8
-    assert [e["url_canonical"] for e in retry_queue_entries(db)] == [URL_A]
+    with known_defect():
+        assert [e["url_canonical"] for e in retry_queue_entries(db)] == [URL_A]
 
 
 # --- a timed-out Zotero write -------------------------------------------------
@@ -352,6 +360,7 @@ def _client(transport: httpx.BaseTransport | None = None, timeout: float = 5.0) 
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason=(
         "capture.py:573: a timeout (httpx.TimeoutException) from add_tags on a known "
         "item falls to `except Exception` as 'unexpected' and is not queued, while a "
@@ -383,23 +392,17 @@ def test_a_timed_out_tag_write_is_queued_like_a_failed_one(
             result = _capture(db, z, lambda u: "T", f"see {URL_A}")
     assert [e.url for e in result.errors] == [URL_A]
     assert "timed out" in result.errors[0].message
-    assert [e["url_canonical"] for e in retry_queue_entries(db)] == [URL_A]
+    with known_defect():
+        assert [e["url_canonical"] for e in retry_queue_entries(db)] == [URL_A]
 
 
 # --- the operation journal ----------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "opjournal.py:68: after a torn final line (no newline) the next run's start "
-        "record is appended onto it, read_events drops the merged line, and an "
-        "interrupted next run is never reported by unfinished_operations"
-    ),
-)
 def test_a_torn_tail_does_not_hide_the_next_interrupted_run(tmp_path: Path) -> None:
     """The journal's docstring names a torn final line as what an interruption
-    looks like. The run AFTER that interruption must still be journalled."""
+    looks like. The run AFTER that interruption must still be journalled.
+    Found by this audit as a strict xfail; fixed on master by 6a26033."""
     # Positive control: on a clean journal an interrupted second run is reported.
     clean = tmp_path / "clean.db"
     with OperationJournal(clean, "prune") as first:
@@ -507,25 +510,86 @@ def test_an_interrupted_drain_leaves_the_rest_of_the_queue_as_it_was(tmp_path: P
             )
         return db
 
-    def replay_raising(exc: BaseException):
+    def replay_raising(db: Path, exc: BaseException):
         def replay(entry):
-            if entry["url_canonical"] == urls[1]:
+            url = entry["url_canonical"]
+            if url == urls[1]:
                 raise exc
-            return CaptureResult()
+            # A recovery the drain believes only when the index holds the item.
+            insert_url(db, url, KNOWN_KEY, date(2026, 11, 30))
+            return CaptureResult(urls_seen=1, urls_new=1)
 
         return replay
 
     db = queued_db("interrupted")
     with pytest.raises(KeyboardInterrupt):
-        drain(db, replay=replay_raising(KeyboardInterrupt()))
+        drain(db, replay=replay_raising(db, KeyboardInterrupt()))
     assert [(e["url_canonical"], e["attempts"]) for e in retry_queue_entries(db)] == [
         (urls[1], 1),
         (urls[2], 1),
     ]
 
-    # Positive control: an ordinary exception is one bad entry and the pass goes on.
+    # Positive control: an ordinary exception is one bad entry, its attempt is
+    # counted, and the pass goes on.
     ok_db = queued_db("ordinary")
-    result = drain(ok_db, replay=replay_raising(RuntimeError("one bad entry")))
+    result = drain(ok_db, replay=replay_raising(ok_db, RuntimeError("one bad entry")))
     assert result.recovered_urls == [urls[0], urls[2]]
     assert result.still_failing_urls == [urls[1]]
-    assert [e["url_canonical"] for e in retry_queue_entries(ok_db)] == [urls[1]]
+    assert [(e["url_canonical"], e["attempts"]) for e in retry_queue_entries(ok_db)] == [
+        (urls[1], 2)
+    ]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=KnownDefect,
+    reason=(
+        "drain.py:127: failed attempts are counted only after the loop, so an "
+        "interrupt later in the same pass discards the count for every entry that "
+        "already failed, and a drain that is always cut short never abandons them"
+    ),
+)
+def test_an_interrupted_drain_still_counts_the_failures_before_it(tmp_path: Path) -> None:
+    """RETRY_MAX_ATTEMPTS bounds the queue only if every failed replay is
+    counted. A pass cut short after one entry failed must still count it."""
+    first, second = "https://fixturehost.org/q0", "https://fixturehost.org/q1"
+
+    def queued_db(name: str) -> Path:
+        db = _fresh_db(tmp_path, name)
+        for i, url in enumerate((first, second)):
+            enqueue_retry(
+                db,
+                url_canonical=url,
+                project="proj",
+                context=None,
+                seen_date="2026-11-30",
+                error="boom",
+                now=f"2026-11-30T00:00:0{i}+00:00",
+            )
+        return db
+
+    def replay_then(exc: BaseException):
+        def replay(entry):
+            if entry["url_canonical"] == first:
+                raise RuntimeError("still failing")
+            raise exc
+
+        return replay
+
+    # Positive control: uninterrupted, the first entry's failure is counted.
+    ok_db = queued_db("whole")
+    drain(ok_db, replay=replay_then(RuntimeError("also failing")))
+    assert [(e["url_canonical"], e["attempts"]) for e in retry_queue_entries(ok_db)] == [
+        (first, 2),
+        (second, 2),
+    ]
+
+    # The defect: Ctrl-C on the second entry loses the first entry's count.
+    db = queued_db("cut")
+    with pytest.raises(KeyboardInterrupt):
+        drain(db, replay=replay_then(KeyboardInterrupt()))
+    with known_defect():
+        assert [(e["url_canonical"], e["attempts"]) for e in retry_queue_entries(db)] == [
+            (first, 2),
+            (second, 1),
+        ]
