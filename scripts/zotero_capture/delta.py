@@ -9,7 +9,7 @@ from typing import Any
 from .url_processing import NO_CAPTURE_MARKER
 
 
-SEEN_RE = re.compile(r"^seen:(\d{4}-\d{2}-\d{2})$")
+SEEN_RE = re.compile(r"^seen:(\d{4}-\d{2}-\d{2})\Z")
 
 BACKTICK_RUN_RE = re.compile(r"`+")
 
