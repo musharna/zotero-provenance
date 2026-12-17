@@ -64,9 +64,19 @@ class OperationJournal:
         record["op_id"] = self.op_id
         record["command"] = self.command
         record["ts"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        line = (json.dumps(record) + "\n").encode("utf-8")
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record) + "\n")
+        with self.path.open("a+b") as fh:
+            # A run killed mid-write leaves a final line with no newline. Appended
+            # straight after it, this record would share that line, parse as part
+            # of the same torn record, and be skipped with it -- and when this is
+            # a start record, the run it opens would be invisible if it, too,
+            # were interrupted. Close the torn line first; only it is lost.
+            if fh.seek(0, os.SEEK_END) > 0:
+                fh.seek(-1, os.SEEK_END)
+                if fh.read(1) != b"\n":
+                    line = b"\n" + line
+            fh.write(line)
             fh.flush()
             os.fsync(fh.fileno())
 
@@ -79,7 +89,7 @@ class OperationJournal:
             {
                 "event": "end",
                 "steps": self.seq,
-                "failed": None if exc_type is None else f"{exc_type.__name__}: {exc}",
+                "failed": None if exc_type is None else _describe(exc_type, exc),
             }
         )
         return False
@@ -91,35 +101,65 @@ class OperationJournal:
         repair it carries the URL being overwritten, which exists nowhere else
         once the write lands.
         """
-        self.seq += 1
+        # Counted only once written: a step whose record could not be written
+        # (a `before` that is not JSON, a full disk) was never journalled, and
+        # the end record's `steps` counts journalled steps.
+        seq = self.seq + 1
         self._write(
             {
                 "event": "step",
-                "seq": self.seq,
+                "seq": seq,
                 "target": target,
                 "action": action,
                 "before": before or {},
             }
         )
-        return self.seq
+        self.seq = seq
+        return seq
 
     def outcome(self, seq: int, state: str, detail: str = "") -> None:
         """Close one step: done, refused, or failed."""
         self._write({"event": "outcome", "seq": seq, "state": state, "detail": detail[:500]})
 
 
+def _describe(exc_type: type[BaseException], exc: BaseException | None) -> str:
+    """`Type: message`, even for an exception whose `__str__` raises.
+
+    The end record must not depend on the body's exception being printable: if
+    formatting it raised, no end record was written and the run read as
+    interrupted forever.
+    """
+    try:
+        message = str(exc)
+    except Exception:
+        message = "<exception str() failed>"
+    return f"{exc_type.__name__}: {message}"
+
+
 def read_events(db_path: Path) -> list[dict]:
-    path = journal_path(db_path)
-    if not path.exists():
+    """Every record in the journal that is a JSON object, in the order written.
+
+    An absent journal is an empty one. A journal that is there and cannot be
+    read raises: an unreadable record of destructive runs is not a clean one.
+    """
+    try:
+        text = journal_path(db_path).read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        # Checked by reading, not by `exists()` first: a journal rotated away
+        # between the check and the read is absent, not an error.
         return []
     events: list[dict] = []
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in text.splitlines():
         try:
-            events.append(json.loads(line))
-        except ValueError:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
             # A torn final line is what an interruption looks like. Skipping it
             # is right; treating the whole journal as unreadable is not.
             continue
+        if isinstance(event, dict):
+            # Anything else is not a record this module wrote. One bad line
+            # is skipped; it must not take the readable ones with it.
+            events.append(event)
     return events
 
 
@@ -128,13 +168,19 @@ def unfinished_operations(db_path: Path) -> list[dict]:
 
     A run whose body raised still ends — with the exception recorded — so this
     reports only the ones that could not run their handlers at all.
+
+    Newest means latest in the journal, which is append-only: the order runs
+    started in. `ts` is local wall-clock time to the second, which steps back
+    at a clock change and ties within a second, so it is reported, not sorted on.
     """
     by_op: dict[str, dict] = {}
     ended: set[str] = set()
     steps: dict[str, list[dict]] = defaultdict(list)
     for event in read_events(db_path):
         op_id = event.get("op_id")
-        if not op_id:
+        if not op_id or not isinstance(op_id, str):
+            # Every op_id this module writes is a uuid hex string; anything
+            # else is a damaged record, and an unhashable one would raise.
             continue
         if event.get("event") == "start":
             by_op[op_id] = event
@@ -155,7 +201,9 @@ def unfinished_operations(db_path: Path) -> list[dict]:
                 "started": start.get("ts"),
                 "args": start.get("args", ""),
                 "steps": len(op_steps),
-                "last_target": op_steps[-1]["target"] if op_steps else None,
+                "last_target": op_steps[-1].get("target") if op_steps else None,
             }
         )
-    return sorted(out, key=lambda o: o["started"] or "", reverse=True)
+    # by_op is in insertion order, which is journal order.
+    out.reverse()
+    return out
