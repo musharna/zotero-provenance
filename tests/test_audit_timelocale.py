@@ -15,9 +15,10 @@ those cases skip. In both, the hooks still hand Python UTF-8 bytes (jq writes
 UTF-8 whatever the locale), which is the mismatch the locale cases probe. They
 run on Linux only (see LINUX_ONLY): that is where they were reproduced.
 
-Tests marked `xfail(strict=True)` reproduce a bug present in 0.66.0; each also
-asserts the legitimate path first, so it fails for the stated reason and not
-because the harness broke.
+Tests marked `xfail(strict=True, raises=KnownDefect)` reproduce a bug present
+in 0.66.0. Each asserts the legitimate path first, outside `known_defect()`, and
+wraps only the defect's assertion in it, so a broken control or harness fails
+the run instead of being recorded as the known bug (test_xfail_discipline.py).
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from conftest import clean_env
+from conftest import KnownDefect, clean_env, known_defect
 from zotero_capture.capture import STALE_CLAIM_S, capture_message
 from zotero_capture.claims import claims_for_url, format_claims
 from zotero_capture.delta import seen_dates
@@ -239,6 +240,7 @@ EM_DASH_MESSAGE = "The survey — see https://fixturehost.org/a for the method."
 @pytest.mark.parametrize("mode", _mode_params())
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="cli.py:470/361 decodes the hook's UTF-8 stdin with the locale codec: "
     "under a non-UTF-8 locale a non-ASCII message loses or garbles its claim link",
 )
@@ -257,14 +259,16 @@ def test_stdin_message_keeps_its_claim_under_a_non_utf8_locale(tmp_path, mode, r
     # write raises on the surrogates and is reported as a claim_link error;
     # latin1: the claim is stored as mojibake ("â\x80\x94" for the dash).
     bad = _run_cli(tmp_path, mode, mode, _locpath_for(mode, request), args, stdin)
-    assert bad["errors"] == [], bad["errors"]
-    assert bad["claims"] == [[EM_DASH_MESSAGE, "proj"]], bad["claims"]
+    with known_defect():
+        assert bad["errors"] == [], bad["errors"]
+        assert bad["claims"] == [[EM_DASH_MESSAGE, "proj"]], bad["claims"]
 
 
 @LINUX_ONLY
 @pytest.mark.parametrize("mode", _mode_params())
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="cli.py:495 derives the project slug from --cwd as decoded by the locale: "
     "a non-ASCII project directory under a non-UTF-8 locale is never captured (ascii) "
     "or is tagged with a mojibake project name (latin1)",
@@ -290,8 +294,9 @@ def test_non_ascii_project_directory_is_tagged_by_its_name_under_a_non_utf8_loca
     # JSON encoder raises on them, and the URL is reported as an error with no
     # POST. latin1: the POST goes out tagged "project:cafÃ©".
     bad = _run_cli(tmp_path, mode, mode, _locpath_for(mode, request), args_for(mode), stdin)
-    assert bad["errors"] == [], bad["errors"]
-    assert "project:café" in bad["tags"], bad["tags"]
+    with known_defect():
+        assert bad["errors"] == [], bad["errors"]
+        assert "project:café" in bad["tags"], bad["tags"]
 
 
 REGISTRY_CHILD = r"""
@@ -312,6 +317,7 @@ print(json.dumps({
 @LINUX_ONLY
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="registry.py:86 reads installed_plugins.json with the locale codec: under an "
     "ASCII locale a non-ASCII install path makes resolve_pinned return (None, None), "
     "so installed_version() is '' and the stale-root guard reports UNKNOWN",
@@ -354,7 +360,8 @@ def test_registry_with_a_non_ascii_install_path_resolves_under_an_ascii_locale(t
     assert {k: good[k] for k in expected} == expected
 
     bad = run("ascii")
-    assert {k: bad[k] for k in expected} == expected, bad
+    with known_defect():
+        assert {k: bad[k] for k in expected} == expected, bad
 
 
 # A refusal line as the shell hooks append it: raw UTF-8, here in `detail`.
@@ -419,6 +426,7 @@ def _run_health_shim(state: Path, mode: str, locpath: Path | None):
 @pytest.mark.parametrize("mode", _mode_params())
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="health_cli.py:270 prints warnings containing U+2014 to a locale-encoded "
     "stdout: under an ASCII or Latin-1 locale the first warning raises "
     "UnicodeEncodeError and the SessionStart hook reports only 'the health check "
@@ -432,10 +440,11 @@ def test_health_check_prints_its_warnings_under_a_non_utf8_locale(tmp_path, mode
     assert "  - 1 refusal(s) recorded in the last 24 hours (hook-terminated; newest " in out
 
     bad = _run_health_shim(_health_state(tmp_path, mode), mode, _locpath_for(mode, request))
-    assert bad.returncode == 0, bad.stderr.decode("utf-8", "replace")[-300:]
-    assert b"  - 1 refusal(s) recorded in the last 24 hours (hook-terminated; newest " in (
-        bad.stdout
-    )
+    with known_defect():
+        assert bad.returncode == 0, bad.stderr.decode("utf-8", "replace")[-300:]
+        assert b"  - 1 refusal(s) recorded in the last 24 hours (hook-terminated; newest " in (
+            bad.stdout
+        )
 
 
 # --------------------------------------------------------------------------
@@ -498,18 +507,15 @@ def test_future_horizon_is_absolute_across_offsets():
 
 
 @pytest.mark.parametrize(
-    ("minutes", "wrong_label"),
+    ("minutes", "label"),
     [
-        pytest.param(30, "in the last 0 hours", id="half-hour"),
-        pytest.param(90, "in the last hour (", id="ninety-minutes"),
+        # 0.66.0 floored these to "0 hours" and "hour" (found by this audit,
+        # fixed on master before it merged).
+        pytest.param(30, "30 minutes", id="half-hour"),
+        pytest.param(90, "1.5 hours", id="ninety-minutes"),
     ],
 )
-@pytest.mark.xfail(
-    strict=True,
-    reason="health.py:381 _hours() floors the window to whole hours: a 0.5 h window "
-    "is reported as 'the last 0 hours' and a 1.5 h window as 'the last hour'",
-)
-def test_refusal_warning_states_a_fractional_window_truthfully(minutes, wrong_label):
+def test_refusal_warning_states_a_fractional_window_truthfully(minutes, label):
     now = datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc)
     lines = [_refusal("2026-12-15T11:50:00+0000")]
 
@@ -518,8 +524,8 @@ def test_refusal_warning_states_a_fractional_window_truthfully(minutes, wrong_la
     assert len(whole) == 1 and "1 refusal(s) recorded in the last 2 hours (" in whole[0]
 
     warnings = evaluate(lines, pinned_root=None, now=now, window=timedelta(minutes=minutes))
-    assert len(warnings) == 1 and warnings[0].startswith("1 refusal(s) recorded in the last ")
-    assert wrong_label not in warnings[0], warnings[0]
+    assert len(warnings) == 1
+    assert warnings[0].startswith(f"1 refusal(s) recorded in the last {label} ("), warnings[0]
 
 
 def _run_health(tmp_path: Path, name: str, window: str) -> subprocess.CompletedProcess:
@@ -538,12 +544,29 @@ def _run_health(tmp_path: Path, name: str, window: str) -> subprocess.CompletedP
     )
 
 
-@pytest.mark.parametrize("window", ["inf", "nan", "1e8"])
-@pytest.mark.xfail(
-    strict=True,
-    reason="health_cli.py:68 builds timedelta(hours=...) from the env var unchecked: "
-    "'inf'/'nan' raise in timedelta and '1e8' overflows now - window, so the "
-    "SessionStart health check exits 3 with a traceback instead of reporting",
+def _window_bug(raw: str):
+    return pytest.param(
+        raw,
+        id=raw,
+        marks=pytest.mark.xfail(
+            strict=True,
+            raises=KnownDefect,
+            reason="health_cli.py:69 builds timedelta(hours=...) from the env var unchecked: "
+            "'inf' and 'nan' raise in timedelta, so the SessionStart health check exits 3 "
+            "with a traceback instead of reporting",
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "window",
+    [
+        _window_bug("inf"),
+        _window_bug("nan"),
+        # Overflowed `now - window` in 0.66.0 (found by this audit); master's
+        # health._cutoff now clamps it, so it is a plain regression case.
+        pytest.param("1e8", id="1e8"),
+    ],
 )
 def test_health_window_env_var_cannot_crash_the_checker(tmp_path, window):
     # Positive control: an ordinary window reports the refusal and exits 0.
@@ -552,7 +575,8 @@ def test_health_window_env_var_cannot_crash_the_checker(tmp_path, window):
     assert "1 refusal(s) recorded in the last 24 hours (" in good.stdout
 
     bad = _run_health(tmp_path, "bad", window)
-    assert bad.returncode == 0, bad.stderr[-400:]
+    with known_defect():
+        assert bad.returncode == 0, bad.stderr[-400:]
     assert "1 refusal(s) recorded in the last " in bad.stdout
 
 
@@ -574,8 +598,9 @@ def _posted_urls(z: MagicMock) -> list[str]:
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="capture.py:158 catches only ValueError, so a naive claimed_at (which "
-    "sqlite_cache.reserve_url:450 stores unchanged from a naive `now`) raises TypeError "
+    "sqlite_cache.reserve_url:479 stores unchanged from a naive `now`) raises TypeError "
     "and the URL fails as 'unexpected' on every capture, never recovered",
 )
 def test_a_naive_claim_stamp_is_judged_like_an_aware_one(tmp_db):
@@ -610,9 +635,10 @@ def test_a_naive_claim_stamp_is_judged_like_an_aware_one(tmp_db):
     assert aware_url in _posted_urls(z)
 
     # Defect: the naive one raises out of the age computation instead.
-    assert result.errors == []
-    assert _posted_urls(z) == [aware_url, naive_url]
-    assert result.urls_new == 2
+    with known_defect():
+        assert result.errors == []
+        assert _posted_urls(z) == [aware_url, naive_url]
+        assert result.urls_new == 2
 
 
 def test_claim_age_is_absolute_across_writer_offsets(tmp_db):
@@ -663,6 +689,7 @@ def test_claim_age_is_absolute_across_writer_offsets(tmp_db):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="claims.py:164 shows the UTC date of a claim's last_seen, while the Zotero "
     "seen: tag and accessDate use the local date: an evening capture west of UTC is "
     "listed under the next day",
@@ -695,7 +722,8 @@ def test_claim_listing_dates_a_sighting_on_the_same_day_as_its_seen_tag(tmp_db):
     # Defect: the claim listing dates the same sighting a day later.
     lines = format_claims(claims_for_url(tmp_db, url), show_url=False)
     assert len(lines) == 1
-    assert lines[0].startswith("  2026-12-15  [proj] "), lines[0]
+    with known_defect():
+        assert lines[0].startswith("  2026-12-15  [proj] "), lines[0]
 
 
 # --------------------------------------------------------------------------
@@ -724,12 +752,8 @@ def _journal(db: Path, starts: list[tuple[str, str]]) -> None:
             )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="opjournal.py:161 sorts unfinished runs by the ts STRING: across a DST "
-    "fall-back (or any offset change) 'newest first' lists an older run first",
-)
 def test_unfinished_operations_are_newest_first_across_the_fall_back(tmp_path):
+    """0.66.0 sorted the ts STRING (found by this audit, fixed on master)."""
     # Positive control: one offset, string order is time order.
     same = tmp_path / "same" / "url_index.db"
     _journal(same, [("x", "2026-10-31T01:00:00-0400"), ("y", "2026-10-31T01:20:00-0400")])
