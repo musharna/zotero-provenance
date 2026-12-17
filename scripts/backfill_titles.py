@@ -19,9 +19,12 @@ anonymous 60-requests/hour limit before repairing a large repo backlog.
 from __future__ import annotations
 
 import argparse
+import ipaddress
+import math
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -47,6 +50,62 @@ BACKFILL_TIMEOUT_S = 8.0
 ZOTERO_TIMEOUT_S = 30.0
 
 
+# Each argument below is checked at parse time, before Zotero is contacted.
+# `--sleep -1` used to be accepted: the first item was REPAIRED and only then did
+# `time.sleep` raise, so the run died with a traceback after a write and printed
+# no report. A value the run cannot use is refused before the run can start.
+
+
+def _sleep_seconds(value: str) -> float:
+    """A pause `time.sleep` will take: finite and not negative."""
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a number: {value!r}") from None
+    if not math.isfinite(seconds) or seconds < 0:
+        raise argparse.ArgumentTypeError(f"must be a finite number >= 0, got {value!r}")
+    return seconds
+
+
+def _limit(value: str) -> int:
+    """`--limit` is a count. 0 is a real value; a negative one examined nothing."""
+    try:
+        n = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not an integer: {value!r}") from None
+    if n < 0:
+        raise argparse.ArgumentTypeError(f"must be >= 0, got {value!r}")
+    return n
+
+
+def _hostname(value: str) -> str:
+    """A `--host` value some stored URL can actually have, lowercased.
+
+    backfill() compares it against `urlsplit(url).hostname.lower()`. A value that
+    can never equal that (a URL, a port, userinfo, whitespace, brackets) used to
+    run the whole walk and report "examined: 0" -- a clean-looking pass over
+    nothing. The test is the comparison itself: build a URL on the value and ask
+    whether urlsplit reports the value back as its host.
+    """
+    host = value.lower()
+    try:
+        # A bare IPv6 literal is how .hostname reports one: unbracketed.
+        ipaddress.IPv6Address(host)
+        netloc = f"[{host}]"
+    except ValueError:
+        netloc = host
+    try:
+        reported = urlsplit(f"http://{netloc}/").hostname
+    except ValueError:
+        reported = None
+    if not host or reported != host or any(c.isspace() for c in host):
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a hostname (want e.g. en.wikipedia.org: no scheme, "
+            "port, path or brackets)"
+        )
+    return host
+
+
 def main() -> int:
     configure_cli_logging()
     p = argparse.ArgumentParser(prog="backfill-titles")
@@ -55,8 +114,10 @@ def main() -> int:
         action="store_true",
         help="fetch titles and report what would be fixed, without writing",
     )
-    p.add_argument("--limit", type=int, default=None, help="stop after N items")
-    p.add_argument("--sleep", type=float, default=0.4, help="seconds between items (be polite)")
+    p.add_argument("--limit", type=_limit, default=None, help="stop after N items")
+    p.add_argument(
+        "--sleep", type=_sleep_seconds, default=0.4, help="seconds between items (be polite)"
+    )
     p.add_argument(
         "--prune",
         action="store_true",
@@ -67,11 +128,17 @@ def main() -> int:
         "--host",
         action="append",
         dest="hosts",
+        type=_hostname,
         metavar="HOSTNAME",
         help="only repair items on this host (repeatable); default is every host",
     )
     args = p.parse_args()
-    hosts = {h.lower() for h in args.hosts} if args.hosts else None
+    # Refuse loudly rather than ignore quietly. prune() has no host filter, so
+    # `--prune --host X` trashed every excluded item on EVERY host while the
+    # operator believed the sweep was scoped to X.
+    if args.prune and args.hosts:
+        p.error("--host cannot be combined with --prune (prune sweeps every host)")
+    hosts = set(args.hosts) if args.hosts else None
 
     config = load_config()
     started = time.monotonic()

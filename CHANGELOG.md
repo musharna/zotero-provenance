@@ -99,6 +99,25 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### `backfill_titles.py` refuses arguments it cannot honour, before it writes
+
+All four reproduced on 0.66.0 against a mocked Zotero before anything was changed.
+
+- **`--sleep -1`, `nan` or `inf` crashed after the first write.** The value went
+  straight to `time.sleep`, which raised only once the first item had been
+  repaired (or, with `--prune`, trashed), so the run died with a traceback and no
+  report. `--sleep` must now be a finite number >= 0 and is checked at parse time.
+- **`--prune --host X` swept every host.** `prune` has no host filter, so the
+  scope was dropped in silence on the one path that trashes items. The
+  combination is now a usage error (exit 2).
+- **`--limit -1` examined nothing and reported a clean pass.** It is now refused;
+  `--limit 0` still means zero.
+- **A `--host` no URL can have ran a full walk of nothing.** A URL
+  (`https://en.wikipedia.org`), a port, userinfo, whitespace or a bracketed IPv6
+  literal can never equal a stored URL's host; each is now refused with the
+  expected form. Every value a host can actually take, IPv6 and IDNA included,
+  is accepted as before.
+
 ### One malformed log line silenced the whole health check
 
 Each of these reproduced on 0.66.0 through the real SessionStart hook, which
@@ -508,6 +527,29 @@ unfixed module by a test before anything was changed.
   attempt; the connection is now closed when opening fails.
 - **`--limit` past 2^63-1 raised `sqlite3.IntegrityError`** ("datatype
   mismatch"); it is now a `ValueError`, like a negative limit.
+
+### `github_visibility`: a dead link "corroborated" by the token's own account
+
+All reproduced against `github_visibility.py` as it stood on 0.66.0.
+
+- **`github.com/../user` was asked as a repository.** "." and ".." passed the
+  name pattern, and httpx resolves them as path segments, so the request went to
+  `api.github.com/user` (the token's own account, which answers 200) and a dead
+  link was downgraded to `not_visible`. Names are now checked as names (no dot
+  segments, GitHub's 39/100-character caps) both where a URL is read and where
+  the request is built.
+- **`repo_slug` raised on `https://[::1`.** It called `urlsplit` bare; it now
+  goes through the shared `split_url` and answers None, for every caller, not
+  only the one `corroborate_github` now guards.
+- **A name longer than GitHub allows raised `httpx.InvalidURL`** ("URL too
+  long"), which is not an `httpx.HTTPError` and so escaped the "could not ask"
+  handling above. Owners over 39 and repositories over 100 characters name
+  nothing and are not asked about.
+- **A token that could not be sent crashed instead of meaning "no token".**
+  A non-ASCII `GITHUB_TOKEN` (a pasted zero-width space) raised UnicodeEncodeError
+  on the first request, and `gh` output that was not UTF-8 raised from
+  `read_token`. Both now read as no token, with a warning that names the source
+  and never the value; a bad `GITHUB_TOKEN` is not swapped for `gh`'s login.
 
 ### `snapshot_pages.py`: three arguments it could not honour, and a probe the pacer never saw
 

@@ -49,7 +49,10 @@ URLS: list[tuple[str, tuple[str, str] | None]] = [
     ("https://github.com/o/r2#readme", ("o", "r2")),
     ("https://github.com/o/r3?tab=readme", ("o", "r3")),
     ("http://github.com/x/y", ("x", "y")),
-    ("https://github.com/" + "o" * 300 + "/r", ("o" * 300, "r")),
+    # GitHub caps an owner at 39 characters; past that `repo_slug` names
+    # nothing (and an unbounded name failed to build as a request at all).
+    ("https://github.com/" + "o" * 39 + "/r", ("o" * 39, "r")),
+    ("https://github.com/" + "o" * 300 + "/r", None),
     ("https://github.com/o/r/issues/1", None),
     ("https://github.com/o", None),
     ("https://github.com/o/.git", None),
