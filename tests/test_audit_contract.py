@@ -396,27 +396,14 @@ def test_claim_for_returns_the_sentence_around_the_url():
     assert claim_for("no links here", CITED) == ""
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="claim_for locates the URL by bare substring search, so a URL that is a "
-    "prefix of an earlier cited URL gets that earlier URL's sentence",
-)
 def test_claim_for_does_not_attribute_a_longer_urls_sentence():
     short, longer = "https://journal-site.net/x", "https://journal-site.net/x2"
     message = f"Apples are covered at {longer} in depth. Bananas are covered at {short} instead."
     # Positive control: the first-cited URL gets its own sentence.
     assert claim_for(message, longer) == f"Apples are covered at {longer} in depth."
-    with known_defect():
-        assert claim_for(message, short) == f"Bananas are covered at {short} instead."
+    assert claim_for(message, short) == f"Bananas are covered at {short} instead."
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="capture_message records the wrong sentence for a URL whose spelling is a "
-    "prefix of an earlier URL in the same message (claims.claim_for via capture)",
-)
 def test_capture_records_each_urls_own_claim(tmp_path):
     db = tmp_path / "i.db"
     init_db(db)
@@ -437,8 +424,7 @@ def test_capture_records_each_urls_own_claim(tmp_path):
     assert (result.urls_new, result.claims_recorded, result.errors) == (2, 2, [])
     hits = {r["url_canonical"]: r["claim"] for r in search_claims(db, "covered at")}
     assert hits[longer] == f"Apples are covered at {longer} in depth."
-    with known_defect():
-        assert hits[short] == f"Bananas are covered at {short} instead."
+    assert hits[short] == f"Bananas are covered at {short} instead."
 
 
 def _claim(db: Path, text: str, url: str = CITED) -> None:
@@ -453,12 +439,6 @@ def _claim(db: Path, text: str, url: str = CITED) -> None:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="search_claims passes the term into LIKE unescaped, so '_' and '%' in a "
-    "search match any character instead of themselves",
-)
 def test_search_claims_matches_the_term_literally(tmp_path):
     db = tmp_path / "i.db"
     init_db(db)
@@ -468,10 +448,9 @@ def test_search_claims_matches_the_term_literally(tmp_path):
     # Positive control: an ordinary term finds exactly its row.
     assert [r["claim"] for r in search_claims(db, "Growth")] == ["Growth was 100% after treatment."]
     # Docstring: "Claims whose text or URL contains `term`".
-    with known_defect():
-        assert [r["claim"] for r in search_claims(db, "utm_source")] == [
-            "The flag is named utm_source in the paper."
-        ]
+    assert [r["claim"] for r in search_claims(db, "utm_source")] == [
+        "The flag is named utm_source in the paper."
+    ]
     assert [r["claim"] for r in search_claims(db, "0%")] == ["Growth was 100% after treatment."]
     assert [r["claim"] for r in search_claims(db, "%")] == ["Growth was 100% after treatment."]
 

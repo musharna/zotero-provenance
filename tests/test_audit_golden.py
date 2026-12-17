@@ -919,11 +919,6 @@ def test_claims_cli_empty_index_golden(monkeypatch, tmp_path, capsys):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="show_claims --search treats % and _ as SQL LIKE wildcards, not text",
-)
 def test_claims_search_is_a_substring_match(monkeypatch, tmp_path, capsys):
     """claims.py:138-146 passes the term into LIKE unescaped, so "50%" matches
     "500 points" too and the CLI reports "2 claim(s) matching '50%'". The
@@ -939,13 +934,12 @@ def test_claims_search_is_a_substring_match(monkeypatch, tmp_path, capsys):
 
     monkeypatch.setattr(sys, "argv", ["show_claims.py", "--search", "50%"])
     assert show_claims.main() == 0
-    with known_defect():
-        assert capsys.readouterr().out == (
-            "https://a.example/r\n"
-            "  2026-12-03 (x2)  [proj] Rates rose 50% in 2020 https://a.example/r\n"
-            "\n"
-            "1 claim(s) matching '50%'\n"
-        )
+    assert capsys.readouterr().out == (
+        "https://a.example/r\n"
+        "  2026-12-03 (x2)  [proj] Rates rose 50% in 2020 https://a.example/r\n"
+        "\n"
+        "1 claim(s) matching '50%'\n"
+    )
 
 
 # -------------------------------------------------------------- retire and repair
