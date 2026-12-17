@@ -36,7 +36,7 @@ from zotero_capture.zotero_client import ZoteroClient, ZoteroError  # noqa: E402
 
 BASE = "https://zotero.test"
 USER_ID = 111
-KEY_RE = re.compile(r"^[23456789ABCDEFGHIJKLMNPQRSTUVWXYZ]{8}$")
+KEY_RE = re.compile(r"^[23456789ABCDEFGHIJKLMNPQRSTUVWXYZ]{8}\Z")
 BASH = shutil.which("bash")
 needs_bash = pytest.mark.skipif(BASH is None, reason="bash is the secrets file's only reader")
 
