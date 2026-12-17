@@ -20,7 +20,7 @@ from zotero_capture.logging_setup import PACKAGE_LOGGER, configure_cli_logging
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 
-# Both of these deliberately keep the unconfigured behaviour; see logging_setup.
+# Each of these deliberately keeps the unconfigured behaviour; see logging_setup.
 # They are named, not pattern-matched, so removing one is a visible edit.
 EXEMPT = {
     # The hook appends stderr to capture.log; the bare lastResort lines are its
@@ -28,6 +28,9 @@ EXEMPT = {
     "zotero_capture_main.py",
     # SessionStart; its stderr is health-errors.log, whose emptiness is the signal.
     "zotero_capture_health.py",
+    # Template-owned (repo-template's guardrails sync): imports no logging and
+    # reports through stdout/stderr, so there is no logger.info to drop.
+    "mutmut_equivalent.py",
 }
 
 

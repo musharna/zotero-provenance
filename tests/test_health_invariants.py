@@ -230,8 +230,8 @@ def test_a_nonzero_window_is_never_labelled_as_zero() -> None:
     for seconds in [1, 30, 59, 60, 61, 600, 1799, 3599, 3600, 3601, 5400, 86399, 86401]:
         label = _hours(timedelta(seconds=seconds))
 
-        assert not re.match(r"0 (hours|minutes|seconds)$", label), (seconds, label)
-        assert re.match(r"^(hour|minute|second|[0-9.]+ (hours|minutes|seconds))$", label), (
+        assert not re.fullmatch(r"0 (hours|minutes|seconds)", label), (seconds, label)
+        assert re.fullmatch(r"(hour|minute|second|[0-9.]+ (hours|minutes|seconds))", label), (
             seconds,
             label,
         )
