@@ -18,11 +18,12 @@ What is NOT real, and why:
     test. The real fetcher refuses loopback addresses by design (the SSRF
     guard), so it cannot be pointed at a local server.
 
-Tests marked `xfail(strict=True)` reproduce a bug in the code as it stands;
-each reason names it. Strict, so the day the bug is fixed the test turns red
-and has to be promoted to an ordinary regression test. Each xfail also holds a
-positive control that passes today, and was seen to fail on the bug's own
-assertion rather than on setup.
+Tests marked `xfail(strict=True, raises=KnownDefect)` reproduce a bug in the
+code as it stands; each reason names it, and only the statement that shows the
+bug runs inside `known_defect()` (test_xfail_discipline.py holds that). Strict,
+so the day the bug is fixed the test turns red and has to be promoted to an
+ordinary regression test, as two already were when master fixed them. Each xfail also holds a
+positive control that passes today, outside its `known_defect()` block.
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from conftest import PLUGIN_ROOT, clean_env
+from conftest import PLUGIN_ROOT, KnownDefect, clean_env, known_defect
 
 import zotero_capture.capture as cap
 import zotero_capture.cli as cli
@@ -619,9 +620,10 @@ def test_triage_tags_the_captured_item_and_refuses_an_unknown_url(env, zotero, m
 
 @pytest.mark.xfail(
     strict=True,
-    reason="cli.run_triage passes an in-flight reservation's empty zotero_key to "
-    "add_tags, which GETs the whole-library listing /items/ and crashes with "
-    "AttributeError; the caller gets exit 1 and no explanation",
+    raises=KnownDefect,
+    reason="cli.run_triage (line 453) passes an in-flight reservation's empty zotero_key "
+    "to add_tags, which raises ItemGone(\"'' is not a Zotero item key\"); the caller gets "
+    "exit 1, a traceback and a capture-bootstrap-error, not the not-yet-captured exit 2",
 )
 def test_triage_of_a_url_whose_capture_is_still_in_flight(env, zotero, monkeypatch, capsys):
     monkeypatch.setattr(cli, "fetch_title", _titles({}))
@@ -636,11 +638,12 @@ def test_triage_of_a_url_whose_capture_is_still_in_flight(env, zotero, monkeypat
     rc = cli.main(["--triage", PAPER])
 
     err = capsys.readouterr().err
-    # It must not read (or write) some other resource on behalf of this URL...
+    # It must not read (or write) some other resource on behalf of this URL. Until
+    # 6b4f7a3 it sent GET /items/, the whole-library listing; that part is fixed.
     assert [r[1] for r in zotero.state.requests[before:]] == []
-    # ...and must say why it cannot triage yet, as the not-found path does.
-    assert rc == 2
-    assert PAPER in err
+    # It must say why it cannot triage yet, as the not-found path does.
+    with known_defect():
+        assert (rc, PAPER in err) == (2, True)
 
 
 # --- the retry queue: capture -> health -> scripts/drain_queue.py -> health -----
@@ -698,6 +701,7 @@ def test_a_failed_write_is_queued_reported_and_drained_under_its_original_date(
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="capture.py enqueues one failed POST twice (line 450 in the BaseException "
     "handler, then line 551 in the ZoteroError handler), so attempts climbs by 2 per "
     "failure and drain abandons a URL after 3 tries while reporting 'after 5 attempts'",
@@ -724,16 +728,12 @@ def test_a_url_is_retried_the_advertised_number_of_times_before_it_is_abandoned(
     assert retry_queue_entries(env / "url_index.db") == []
     assert f"  abandoned: {PAPER}  (after {RETRY_MAX_ATTEMPTS} attempts)" in report.splitlines()
     # The report's number must be the number of writes actually tried.
-    assert len(zotero.posted()) == RETRY_MAX_ATTEMPTS
+    with known_defect():
+        assert len(zotero.posted()) == RETRY_MAX_ATTEMPTS
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="drain.py:110-115 treats a replay that capture REFUSED (stale root: no "
-    "errors, refused set) as a clean run, dequeues the entry and reports it recovered, "
-    "though nothing was written",
-)
 def test_a_drain_from_a_stale_root_does_not_report_recovery(env, zotero, monkeypatch, capsys):
+    """Regression: a refused replay was dequeued and reported recovered (fixed in d47b832)."""
     _queue(env, PAPER)
     drain_queue = _load_script("drain_queue")
     monkeypatch.setattr(drain_queue, "fetch_title", _titles({}))
@@ -749,10 +749,11 @@ def test_a_drain_from_a_stale_root_does_not_report_recovery(env, zotero, monkeyp
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="drain_queue.py:91 replays the queued canonical URL as message text, and "
     "extraction trims trailing punctuation, so 'https://en.wikipedia.org/wiki/"
-    "Washington,_D.C.' is filed as '...Washington,_D.C' and the original is dequeued "
-    "as recovered",
+    "Washington,_D.C.' is POSTed as a different item, '...Washington,_D.C', while the "
+    "queued URL is never written and stays queued until it is abandoned",
 )
 def test_a_drain_files_the_url_that_was_queued_not_a_trimmed_one(env, zotero, monkeypatch, capsys):
     queued = "https://en.wikipedia.org/wiki/Washington,_D.C."
@@ -764,10 +765,14 @@ def test_a_drain_files_the_url_that_was_queued_not_a_trimmed_one(env, zotero, mo
     monkeypatch.setattr(drain_queue, "fetch_title", _titles({}))
 
     assert _run_script(monkeypatch, drain_queue) == 0
+    out = capsys.readouterr().out.splitlines()
 
     assert PAPER in [p["url"] for p in zotero.posted()]
-    assert sorted(p["url"] for p in zotero.posted()) == sorted([PAPER, queued])
-    assert set(_index_rows(env)) == {PAPER, queued}
+    # Fixed on master (d47b832): it is no longer reported as recovered.
+    assert f"  still failing: {queued}" in out
+    with known_defect():
+        assert sorted(p["url"] for p in zotero.posted()) == sorted([PAPER, queued])
+        assert set(_index_rows(env)) == {PAPER, queued}
 
 
 def test_drain_dry_run_lists_without_writing(env, zotero, monkeypatch, capsys):
@@ -824,6 +829,7 @@ def test_health_is_silent_after_a_clean_capture_and_lists_nothing(env, zotero, m
 @pytest.mark.parametrize("hours", ["inf", "nan", "1e12"])
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="health_cli._window (line 69) passes a non-finite or huge "
     "ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS straight to timedelta, so the SessionStart "
     "health check raises (OverflowError/ValueError) instead of falling back to 24h as "
@@ -844,7 +850,9 @@ def test_a_malformed_health_window_falls_back_instead_of_crashing(
     assert capsys.readouterr().out == expected
 
     monkeypatch.setenv("ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS", hours)
-    assert health_cli.main([]) == 0
+    with known_defect(OverflowError, ValueError):
+        rc = health_cli.main([])
+    assert rc == 0
     assert capsys.readouterr().out == expected
 
 
@@ -952,6 +960,7 @@ def test_source_delta_buckets_exactly_and_its_report_recaptures_nothing(
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="source_delta.py:54 uses --since only to select items; delta.py:112 and "
     "bucket_items then count every seen: date, so a 2020 sighting is printed as a "
     "'Prior run in window' of a 30-day report and makes the item 'Persisting'",
@@ -974,11 +983,12 @@ def test_source_delta_counts_only_runs_inside_the_window(env, zotero, monkeypatc
     lines = capsys.readouterr().out.splitlines()
     # Positive control: the in-window prior run is reported.
     assert f"- **`Other`** — `{OTHER}` — last seen 2026-11-20, not surfaced this run" in lines
-    assert lines[4] == (
-        "**Window:** last 30 days · **This run:** 2026-12-01 · "
-        "**Prior runs in window:** 1 (2026-11-20)"
-    )
-    assert f"- **`Paper`** — `{PAPER}` — first surfaced today" in lines
+    with known_defect():
+        assert lines[4] == (
+            "**Window:** last 30 days · **This run:** 2026-12-01 · "
+            "**Prior runs in window:** 1 (2026-11-20)"
+        )
+        assert f"- **`Paper`** — `{PAPER}` — first surfaced today" in lines
 
 
 def test_source_delta_rejects_a_bad_window_and_reports_a_failed_query(
@@ -1045,6 +1055,7 @@ def test_show_claims_explains_a_source_from_the_local_index_only(env, zotero, mo
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="claims.search_claims (claims.py:145) binds --limit straight into SQL "
     "'LIMIT ?', so show_claims --limit -1 returns every match; the repo's own "
     "_limit_clause refuses negative limits for exactly this reason",
@@ -1057,12 +1068,14 @@ def test_show_claims_refuses_a_negative_limit(env, zotero, monkeypatch, capsys):
     assert _run_script(monkeypatch, show_claims, "--search", "per", "--limit", "2") == 0
     assert capsys.readouterr().out.splitlines()[-1] == "2 claim(s) matching 'per'"
 
-    with pytest.raises((SystemExit, ValueError)):
-        _run_script(monkeypatch, show_claims, "--search", "per", "--limit", "-1")
+    with known_defect(pytest.fail.Exception):
+        with pytest.raises((SystemExit, ValueError)):
+            _run_script(monkeypatch, show_claims, "--search", "per", "--limit", "-1")
 
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="claims.search_claims (claims.py:144) puts the term into LIKE unescaped, "
     "so '_' and '%' are wildcards: searching 'snake_case' matches a claim that says "
     "'Snake-case'",
@@ -1076,7 +1089,8 @@ def test_show_claims_search_is_a_literal_substring(env, zotero, monkeypatch, cap
     assert capsys.readouterr().out.splitlines()[-1] == "1 claim(s) matching 'Snake-case'"
 
     assert _run_script(monkeypatch, show_claims, "--search", "snake_case") == 0
-    assert capsys.readouterr().out.splitlines() == ["", "0 claim(s) matching 'snake_case'"]
+    with known_defect():
+        assert capsys.readouterr().out.splitlines() == ["", "0 claim(s) matching 'snake_case'"]
 
 
 # --- scripts/backfill_titles.py ------------------------------------------------
@@ -1116,16 +1130,10 @@ def test_backfill_resolves_unresolved_titles_and_dry_run_writes_nothing(
     assert zotero.state.items["FINEAAAA"]["version"] == 5  # untouched
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="ZoteroClient._try_add_tags discards a stale title:unresolved tag when the "
-    "title is real (zotero_client.py:351) but returns before PATCHing when no new tag "
-    "is added (line 360), so backfill never clears it and reports the item "
-    "'still unresolved' on every run",
-)
 def test_backfill_retires_a_stale_unresolved_tag_on_a_hand_fixed_title(
     env, zotero, monkeypatch, capsys
 ):
+    """Regression: the stale tag was discarded but never PATCHed away (fixed in 6b4f7a3)."""
     zotero.seed("HANDFIXD", PAPER, title="Fixed By Hand", tags=["title:unresolved"])
     backfill_titles = _load_script("backfill_titles")
     fetched: list[str] = []
