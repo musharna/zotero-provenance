@@ -99,6 +99,43 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### A claim filed under the wrong sentence, or not filed at all
+
+Each was reproduced on 0.66.0 by a test in `tests/test_claims_edges.py` before
+anything was changed. Only `claims.py` changed.
+
+- **A URL that is the head of another URL got that URL's sentence.** The claim
+  was found with `message.find(url)`, which also matches inside a longer URL
+  written earlier: `arxiv.org/abs/2101.00001` inside `...00001v2`, `wiki/Mercury`
+  inside `wiki/Mercury_(planet)`, a parent path inside its child, the original
+  inside its Wayback link. The first mention that is a URL of its own is used
+  now; if there is none, the first mention, as before.
+- **A markdown link whose destination the parser rewrote recorded no claim.**
+  markdown-it percent-encodes (`café`, a space in `<...>`, a stray `%`),
+  decodes entities (`&amp;`), drops backslash escapes (`\_`) and punycodes an
+  IDN host, so the URL capture is handed is not in the text. The claim was
+  silently skipped: no error, just `claims_recorded` one short. The message is
+  now also searched as the extractor would spell it in each place a URL can be
+  written (prose, a link destination, an autolink), with character references
+  decoded by markdown-it's own rules: `html.unescape` drops a reference such as
+  `&#11;` that markdown-it keeps or reads as U+FFFD, which would have misplaced
+  every later span.
+- **Half of a surrogate pair cost the claim.** A transcript is JSON, which can
+  carry one; sqlite refused to encode it and the claim was lost to a
+  `claim_link` error. It is stored as U+FFFD.
+- **Two sessions could both take a URL's last claim slot.** The cap check and
+  the insert were separate autocommit statements; they are one statement now,
+  so the 50-claim bound holds.
+- **`last_seen` could move backwards**, and `first_seen` keep the later of two
+  sightings, when a session that read its clock first wrote second. Both now
+  keep the extreme.
+- **`show_claims --search` treated `%` and `_` as wildcards**: `50%` matched
+  every claim with "50" in it. It is the substring search its help describes;
+  ASCII case is still ignored.
+- **`show_claims` printed stored control characters raw.** A claim is a
+  sentence of conversation, so an ESC or bidi override in it reached the
+  terminal when the claims were merely listed. They are shown escaped.
+
 ### `backfill_titles.py` refuses arguments it cannot honour, before it writes
 
 All four reproduced on 0.66.0 against a mocked Zotero before anything was changed.
