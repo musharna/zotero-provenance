@@ -48,18 +48,70 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
-def _read_rows(db_path: Path) -> list[dict]:
+_COLUMNS = ("url_canonical", "zotero_key", "pending_key", "claimed_at")
+
+
+class _Undecodable:
+    """Stands in for a TEXT value that is not UTF-8."""
+
+
+_UNDECODABLE = _Undecodable()
+
+
+def _decode(raw: bytes) -> str | _Undecodable:
+    # A text_factory that raises aborts the whole result set, which is the
+    # failure this exists to scope to one row.
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return _UNDECODABLE
+
+
+def _read_index(db_path: Path) -> tuple[list[dict], int]:
+    """The rows the planner can judge, and how many it cannot read.
+
+    One row that is not UTF-8 text made sqlite3 raise for the WHOLE query, and
+    a BLOB or NULL key reached the planner as bytes or None and raised there:
+    either way, no row could be retired until someone found the bad one by
+    hand. An unreadable row is counted and left alone; a destructive tool does
+    not act on what it cannot read.
+    """
+    rows: list[dict] = []
+    unreadable = 0
     with closing(_connect(db_path)) as conn:
-        return [
-            dict(r)
-            # pending_key and claimed_at are NOT decoration: an empty
-            # zotero_key is also the normal state of a claim in flight, and
-            # without these columns the planner cannot tell that apart from a
-            # row that never had an item. It deleted both.
-            for r in conn.execute(
-                "SELECT url_canonical, zotero_key, pending_key, claimed_at FROM url_index"
-            )
-        ]
+        conn.text_factory = _decode
+        # pending_key and claimed_at are NOT decoration: an empty
+        # zotero_key is also the normal state of a claim in flight, and
+        # without these columns the planner cannot tell that apart from a
+        # row that never had an item. It deleted both.
+        for r in conn.execute(
+            "SELECT url_canonical, zotero_key, pending_key, claimed_at FROM url_index"
+        ):
+            row = dict(r)
+            if all(isinstance(row[c], str) for c in _COLUMNS):
+                rows.append(row)
+            else:
+                unreadable += 1
+    return rows, unreadable
+
+
+def _read_rows(db_path: Path) -> list[dict]:
+    return _read_index(db_path)[0]
+
+
+def _shown(text: str) -> str:
+    """`text` as it may safely be written to a terminal.
+
+    The plan is the review step of a destructive tool, and the rows it lists
+    include ones retired FOR holding pasted terminal output. Printed raw, an
+    ESC sequence could erase its own plan line or write the reader's
+    clipboard, and a bidi override could show a different address from the one
+    --apply trashes. Anything `str.isprintable` rejects is shown as its Python
+    escape; printable non-ASCII, which a real IRI holds, is left as written.
+    """
+    return "".join(
+        c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -84,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     config = load_config()
     db_path = Path(args.db_path) if args.db_path else config.db_path
     init_db(db_path)
-    rows = _read_rows(db_path)
+    rows, unreadable = _read_index(db_path)
     steps = plan_retire(rows, include_policy=args.policy)
     # Counted against the PLAN, before the slice: computed after `--limit`
     # truncated `steps`, "N more are policy exclusions" reported the rows the
@@ -97,8 +149,11 @@ def main(argv: list[str] | None = None) -> int:
     if not args.policy:
         if held:
             print(f"({held} more are policy exclusions; pass --policy to include them)")
-    print(f"index rows: {len(rows)}")
-    print(f"to retire:  {len(steps)}  ({len(rows) - len(steps)} left alone)")
+    if unreadable:
+        print(f"({unreadable} could not be read as text and are left alone)")
+    total = len(rows) + unreadable
+    print(f"index rows: {total}")
+    print(f"to retire:  {len(steps)}  ({total - len(steps)} left alone)")
     for reason, n in by_reason.most_common():
         print(f"  {n:4}  {reason}")
 
@@ -106,8 +161,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n-- {reason}")
         for s in steps:
             if s.reason == reason:
-                marker = s.zotero_key if s.zotero_key else "(no item)"
-                print(f"  {marker:12} {s.url}")
+                marker = _shown(s.zotero_key) if s.zotero_key else "(no item)"
+                print(f"  {marker:12} {_shown(s.url)}")
 
     if not args.apply:
         print("\nDry run. Nothing was changed. Re-run with --apply to carry this out.")
@@ -137,6 +192,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     with build_client(config, timeout=30.0) as zotero:
+        # A bare connection: apply_retire wraps each one in `closing(...)` and
+        # its own `with`, so it commits and closes every handle it opens.
         counts = apply_retire(steps, db_path=db_path, zotero=zotero, connect=_connect)
     print(
         f"\ntrashed {counts['trashed']}, rows dropped without an item "

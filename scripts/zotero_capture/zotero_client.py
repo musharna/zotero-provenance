@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from collections.abc import Callable, Iterator
 from typing import Any
-from urllib.parse import urlsplit
 
 import httpx
 
 from . import USER_AGENT
 from .sqlite_cache import new_zotero_key
+from .url_processing import split_url
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +22,21 @@ DEFAULT_API_BASE = "https://api.zotero.org"
 # Marks an item whose title could not be fetched, so the URL-as-fallback stays
 # recognisable as a failure instead of being mistaken for real metadata.
 UNRESOLVED_TITLE_TAG = "title:unresolved"
+
+# The most items the API returns per page, whatever `limit` asks for
+# (https://www.zotero.org/support/dev/web_api/v3/basics: "limit 1-100"). A page
+# shorter than the limit REQUESTED is read as the end of the listing, so asking
+# for more than this made every 100-item page look like the last one.
+ZOTERO_MAX_LIMIT = 100
+
+# One path segment. Zotero's own keys are /[23456789ABCDEFGHIJKLMNPQRSTUVWXYZ]{8}/;
+# this admits a superset of those (fixtures elsewhere use other spellings) but
+# never a separator, a dot-segment, a query, a fragment, an escape or whitespace.
+# Keys reach the URL from the SQLite index and from server responses, and httpx
+# resolves "..": a key of "../../collections/X" sent `trash_item`'s PATCH to a
+# collection, and one from a corrupt row could have sent `delete_item`'s DELETE
+# to the API key itself.
+_ITEM_KEY_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 
 def api_base() -> str:
@@ -41,6 +57,71 @@ class ItemGone(ZoteroError):
     every future citation forever. Only the caller can tell those apart, and it
     could not while both arrived as the same exception.
     """
+
+
+def _item_path(item_key: object) -> str | None:
+    """`/items/<key>`, or None when the key cannot name a Zotero item.
+
+    None is not an error to report upward: a string with a separator in it is a
+    key the library does not hold, and every caller already has an answer for
+    that (404). Raising instead would end the bulk passes that call these
+    methods per row, and the row is the only thing that is wrong.
+    """
+    if isinstance(item_key, str) and _ITEM_KEY_RE.fullmatch(item_key):
+        return f"/items/{item_key}"
+    logger.warning("%r is not a Zotero item key; treating it as absent", item_key)
+    return None
+
+
+def _json(resp: httpx.Response, what: str, shape: type) -> Any:
+    """The response body, or ZoteroError when it is not the JSON `what` returns.
+
+    A 200 is not proof the body came from Zotero: a captive portal, a proxy's
+    error page or a cut-off read all arrive as one. Those leaked as
+    JSONDecodeError, AttributeError or TypeError -- and an object where a page
+    belongs was iterated key by key, each key yielded as if it were an item.
+    """
+    try:
+        body = resp.json()
+    except ValueError as e:  # JSONDecodeError and UnicodeDecodeError both
+        raise ZoteroError(
+            f"{what}: {resp.status_code} response is not JSON: {resp.text[:200]!r}"
+        ) from e
+    if not isinstance(body, shape):
+        raise ZoteroError(
+            f"{what}: expected a JSON {shape.__name__}, got {type(body).__name__}: "
+            f"{resp.text[:200]!r}"
+        )
+    return body
+
+
+def _item_data(body: dict[str, Any], what: str) -> dict[str, Any]:
+    data = body.get("data", {})
+    if not isinstance(data, dict):
+        raise ZoteroError(f"{what}: item `data` is {type(data).__name__}, not an object")
+    return data
+
+
+def _tag_names(data: dict[str, Any], what: str) -> list[str]:
+    tags = data.get("tags", [])
+    if not isinstance(tags, list) or not all(
+        isinstance(t, dict) and isinstance(t.get("tag"), str) for t in tags
+    ):
+        raise ZoteroError(f"{what}: item `tags` is not a list of {{'tag': str}}: {tags!r}")
+    return [t["tag"] for t in tags]
+
+
+def _page_size(limit: int) -> int:
+    if limit < 1:
+        # 0 re-requested the same page forever (`start += 0`), and no page can
+        # be shorter than a negative limit.
+        raise ValueError(f"limit must be at least 1, got {limit}")
+    return min(limit, ZOTERO_MAX_LIMIT)
+
+
+def _check_attempts(attempts: int) -> None:
+    if attempts < 1:
+        raise ValueError(f"attempts must be at least 1, got {attempts}")
 
 
 class ZoteroClient:
@@ -83,12 +164,16 @@ class ZoteroClient:
         The question a lost POST response leaves behind. It is only answerable
         because the key was chosen before the request went out.
         """
-        resp = self._client.get(f"/items/{item_key}")
+        path = _item_path(item_key)
+        if path is None:
+            return False
+        resp = self._client.get(path)
         if resp.status_code == 404:
             return False
         if resp.status_code >= 400:
-            raise ZoteroError(f"GET /items/{item_key} failed: {resp.status_code} {resp.text}")
-        return not (resp.json().get("data", {}).get("deleted"))
+            raise ZoteroError(f"GET {path} failed: {resp.status_code} {resp.text}")
+        what = f"GET {path}"
+        return not _item_data(_json(resp, what, dict), what).get("deleted")
 
     def get_item_tags(self, item_key: str) -> list[str]:
         """Every tag on an item, or none if it is already gone.
@@ -96,12 +181,16 @@ class ZoteroClient:
         Used when retiring a duplicate: its tags are the sighting history this
         plugin exists to keep, so they move to the survivor before it is trashed.
         """
-        resp = self._client.get(f"/items/{item_key}")
+        path = _item_path(item_key)
+        if path is None:
+            return []
+        resp = self._client.get(path)
         if resp.status_code == 404:
             return []
         if resp.status_code >= 400:
-            raise ZoteroError(f"GET /items/{item_key} failed: {resp.status_code} {resp.text}")
-        return [t["tag"] for t in resp.json().get("data", {}).get("tags", [])]
+            raise ZoteroError(f"GET {path} failed: {resp.status_code} {resp.text}")
+        what = f"GET {path}"
+        return _tag_names(_item_data(_json(resp, what, dict), what), what)
 
     def post_webpage_item(
         self,
@@ -137,13 +226,16 @@ class ZoteroClient:
         resp = self._client.post("/items", json=payload)
         if resp.status_code >= 400:
             raise ZoteroError(f"POST /items failed: {resp.status_code} {resp.text}")
-        body = resp.json()
+        body = _json(resp, "POST /items", dict)
         if body.get("failed"):
             raise ZoteroError(f"POST /items had failed entries: {body['failed']}")
         successful = body.get("successful") or {}
-        if not successful:
+        if not isinstance(successful, dict) or not successful:
             raise ZoteroError(f"POST /items returned no successful entries: {body}")
-        return next(iter(successful.values()))["key"]
+        entry = next(iter(successful.values()))
+        if not isinstance(entry, dict) or not isinstance(entry.get("key"), str):
+            raise ZoteroError(f"POST /items returned a successful entry with no key: {body}")
+        return entry["key"]
 
     def iter_collection_items(
         self,
@@ -163,7 +255,12 @@ class ZoteroClient:
         not silently truncate the pass. After `attempts` it raises rather than
         returning what it has: a partial sweep reported as a complete one is worse
         than an error.
+
+        `limit` above ZOTERO_MAX_LIMIT is requested as that maximum, which is
+        all the server would return anyway.
         """
+        _check_attempts(attempts)
+        limit = _page_size(limit)
         start = 0
         while True:
             for attempt in range(1, attempts + 1):
@@ -183,13 +280,14 @@ class ZoteroClient:
                         time.sleep(retry_sleep_s * attempt)
             if resp.status_code >= 400:
                 raise ZoteroError(f"GET collection items failed: {resp.status_code} {resp.text}")
-            page = resp.json()
+            page = _json(resp, f"GET collection items at start={start}", list)
             yield from page
             if len(page) < limit:
                 return
             start += limit
 
     def query_by_tag(self, tag: str, *, limit: int = 100) -> list[dict[str, Any]]:
+        limit = _page_size(limit)
         items: list[dict[str, Any]] = []
         start = 0
         while True:
@@ -199,7 +297,7 @@ class ZoteroClient:
             )
             if resp.status_code >= 400:
                 raise ZoteroError(f"GET /items failed: {resp.status_code} {resp.text}")
-            page = resp.json()
+            page = _json(resp, f"GET /items?tag at start={start}", list)
             items.extend(page)
             if len(page) < limit:
                 break
@@ -214,7 +312,7 @@ class ZoteroClient:
         title_resolver: Callable[[str], str] | None = None,
         attempts: int = 3,
     ) -> bool:
-        """Idempotent: PATCH only if a tag is missing or an unresolved title got resolved.
+        """Idempotent: PATCH only if the tag set changes or an unresolved title got resolved.
 
         `title_resolver` is invoked ONLY when the stored title is still the
         URL-as-fallback sentinel, and it is given the item's CURRENT url. It
@@ -241,6 +339,7 @@ class ZoteroClient:
         # per attempt threw away a title that had already been found and left the
         # item marked unresolved while reporting success. It also let a single
         # contended item spend the run's entire re-enrichment budget.
+        _check_attempts(attempts)
         memo: dict[str, str] = {}
 
         def resolve_once(current_url: str) -> str:
@@ -305,13 +404,20 @@ class ZoteroClient:
         trash something because it is already trashed would make `retire` report
         a failure for work that is already done.
         """
-        resp = self._client.get(f"/items/{item_key}")
+        path = _item_path(item_key)
+        if path is None:
+            # Never sent: see _ITEM_KEY_RE. Gone is the true answer -- no item
+            # can be stored under it -- and the one every writer already
+            # scopes to the row it was asked about.
+            raise ItemGone(f"{item_key!r} is not a Zotero item key")
+        resp = self._client.get(path)
         if resp.status_code == 404:
             raise ItemGone(f"item {item_key} no longer exists")
         if resp.status_code >= 400:
-            raise ZoteroError(f"GET /items/{item_key} failed: {resp.status_code} {resp.text}")
-        body = resp.json()
-        data = body.get("data", {})
+            raise ZoteroError(f"GET {path} failed: {resp.status_code} {resp.text}")
+        what = f"GET {path}"
+        body = _json(resp, what, dict)
+        data = _item_data(body, what)
         if data.get("deleted") and not allow_trashed:
             raise ItemGone(f"item {item_key} is in the trash")
         version = resp.headers.get("Last-Modified-Version") or str(body.get("version", 0))
@@ -336,8 +442,7 @@ class ZoteroClient:
         if opened is None:  # unreachable: refusal needs an expect_url
             return False
         data, version = opened
-        existing_tags = {t["tag"] for t in data.get("tags", [])}
-        to_add = [t for t in new_tags if t not in existing_tags]
+        existing_tags = set(_tag_names(data, f"GET /items/{item_key}"))
         merged = existing_tags | set(new_tags)
 
         resolved_title: str | None = None
@@ -357,7 +462,11 @@ class ZoteroClient:
                     resolved_title = candidate
                     merged.discard(UNRESOLVED_TITLE_TAG)
 
-        if not to_add and resolved_title is None:
+        # Compared on the whole set, not on `to_add`: retiring a stale
+        # unresolved tag adds nothing, and backfill always passes no new tags,
+        # so a check on `to_add` discarded the retirement above unwritten and
+        # the item was re-selected as unresolved on every pass.
+        if merged == existing_tags and resolved_title is None:
             return False
         patch_body: dict[str, Any] = {"tags": [{"tag": t} for t in sorted(merged)]}
         if resolved_title is not None:
@@ -455,11 +564,15 @@ class ZoteroClient:
             return False
         data, version = opened
 
-        kept = [
-            line
-            for line in (data.get("extra") or "").splitlines()
-            if not line.strip().startswith(self.EXTRA_HASH_PREFIX)
-        ]
+        # Split on "\n" alone, the separator this joins with. `splitlines()`
+        # also breaks on \r, \x0b, \x0c, \x1c-\x1e, \x85, U+2028 and U+2029, so
+        # rejoining its pieces with "\n" rewrote any note that held one of them
+        # -- or was written with CRLF. A trailing newline ends the last line; it
+        # does not start an empty one.
+        lines = (data.get("extra") or "").split("\n")
+        if lines[-1] == "":
+            lines.pop()
+        kept = [line for line in lines if not line.strip().startswith(self.EXTRA_HASH_PREFIX)]
         kept.append(f"{self.EXTRA_HASH_PREFIX} {digest}")
         resp = self._client.patch(
             f"/items/{item_key}",
@@ -561,8 +674,18 @@ def _title_is_real(data: dict[str, Any]) -> bool:
 def title_is_unresolved(data: dict[str, Any], tags: set[str]) -> bool:
     """True when the stored title is a fallback rather than real metadata."""
     title = (data.get("title") or "").strip()
-    return not title or title == (data.get("url") or "") or UNRESOLVED_TITLE_TAG in tags
+    # Both sides stripped, as `_title_is_real` does: comparing a stripped title
+    # with an unstripped url made a url-shaped title neither real nor
+    # unresolved whenever whitespace surrounded the stored url.
+    url = (data.get("url") or "").strip()
+    return not title or title == url or UNRESOLVED_TITLE_TAG in tags
 
 
 def _domain(url: str) -> str:
-    return (urlsplit(url).hostname or "").lower()
+    """The host for `websiteTitle`, or "" when the url has no parsable authority.
+
+    Through `split_url`: bare `urlsplit` raises on an unbalanced bracket, and a
+    cosmetic field must not abort the write it decorates (#53).
+    """
+    parts = split_url(url)
+    return ((parts.hostname if parts else None) or "").lower()
