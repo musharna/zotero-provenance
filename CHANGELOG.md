@@ -709,29 +709,6 @@ these hid every real warning beside it. All reproduced before anything changed.
 - **`--list-incidents --limit` past 2^63 raised** (SQLite reads it as REAL). It
   now lists everything.
 
-### `github_visibility`: a dead link "corroborated" by the token's own account
-
-All reproduced against `github_visibility.py` as it stood on 0.66.0.
-
-- **`github.com/../user` was asked as a repository.** "." and ".." passed the
-  name pattern, and httpx resolves them as path segments, so the request went to
-  `api.github.com/user` (the token's own account, which answers 200) and a dead
-  link was downgraded to `not_visible`. Names are now checked as names (no dot
-  segments, GitHub's 39/100-character caps) both where a URL is read and where
-  the request is built.
-- **`repo_slug` raised on `https://[::1`.** It called `urlsplit` bare; it now
-  goes through the shared `split_url` and answers None, for every caller, not
-  only the one `corroborate_github` now guards.
-- **A name longer than GitHub allows raised `httpx.InvalidURL`** ("URL too
-  long"), which is not an `httpx.HTTPError` and so escaped the "could not ask"
-  handling above. Owners over 39 and repositories over 100 characters name
-  nothing and are not asked about.
-- **A token that could not be sent crashed instead of meaning "no token".**
-  A non-ASCII `GITHUB_TOKEN` (a pasted zero-width space) raised UnicodeEncodeError
-  on the first request, and `gh` output that was not UTF-8 raised from
-  `read_token`. Both now read as no token, with a warning that names the source
-  and never the value; a bad `GITHUB_TOKEN` is not swapped for `gh`'s login.
-
 ### `snapshot_pages.py`: three arguments it could not honour, and a probe the pacer never saw
 
 All four reproduced on 0.66.0 before anything was changed, by driving `main()`
