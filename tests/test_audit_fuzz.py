@@ -432,22 +432,16 @@ def test_document_disowns_answers_every_fuzzed_base_href():
     assert min(outcomes.values()) > 300, outcomes
 
 
-# --- strict xfail: bare urlsplit in a function that promises None -----------------
+# --- bare urlsplit in a function that promises None (fixed in #100) --------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="repo_slug calls bare urlsplit and raises ValueError on a bracket-damaged URL "
-    "instead of returning None (github_visibility.py:62)",
-)
 def test_repo_slug_answers_none_for_every_bracket_damaged_url():
     """`repo_slug` promises "the owner/repo a URL names, or None". On a stored
     `https://[::1` (the old IPv6 truncation, which the library holds) or any
-    other bracket urlsplit rejects, it raises `ValueError` instead, and
+    other bracket urlsplit rejects, it raised `ValueError` instead, and
     `corroborate_github` builds its candidate list over every row, so one such
-    row aborts the run. Also reported in #111 (#15) and fixed in #100; found
-    again here by the fuzz below."""
+    row aborted the run. Also reported in #111 (#15); fixed in #100, which
+    routes it through `split_url`. Was a strict xfail until that merged."""
     assert github_visibility.repo_slug("https://github.com/octo/widget") == ("octo", "widget")
     assert github_visibility.repo_slug("https://github.com/octo/widget.git") == ("octo", "widget")
     assert github_visibility.repo_slug("https://github.com/octo/widget/issues/1") is None
@@ -456,8 +450,7 @@ def test_repo_slug_answers_none_for_every_bracket_damaged_url():
     damaged = [u for u in fuzz_urls(seed=3, n=2000) if up.split_url(u) is None]
     assert len(damaged) > 20, "the fuzz must reach urlsplit's refusals"
     for url in ["https://[::1", "https://[/", "https://github.com[/o/r"] + damaged:
-        with known_defect(ValueError):
-            assert github_visibility.repo_slug(url) is None, url
+        assert github_visibility.repo_slug(url) is None, url
 
 
 # --- title_fetcher: the HTML and JSON decoders ---------------------------------
