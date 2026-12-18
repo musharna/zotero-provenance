@@ -22,7 +22,7 @@ Tests marked `xfail(strict=True, raises=KnownDefect)` reproduce a bug in the
 code as it stands; each reason names it, and only the statement that shows the
 bug runs inside `known_defect()` (test_xfail_discipline.py holds that). Strict,
 so the day the bug is fixed the test turns red and has to be promoted to an
-ordinary regression test, as two already were when master fixed them. Each xfail also holds a
+ordinary regression test, as three already were when master fixed them. Each xfail also holds a
 positive control that passes today, outside its `known_defect()` block.
 """
 
@@ -618,6 +618,7 @@ def test_triage_tags_the_captured_item_and_refuses_an_unknown_url(env, zotero, m
     assert len(zotero.state.requests) == before
 
 
+@pytest.mark.parametrize("symptom", ["exit_code", "explanation"])
 @pytest.mark.xfail(
     strict=True,
     raises=KnownDefect,
@@ -625,7 +626,10 @@ def test_triage_tags_the_captured_item_and_refuses_an_unknown_url(env, zotero, m
     "to add_tags, which raises ItemGone(\"'' is not a Zotero item key\"); the caller gets "
     "exit 1, a traceback and a capture-bootstrap-error, not the not-yet-captured exit 2",
 )
-def test_triage_of_a_url_whose_capture_is_still_in_flight(env, zotero, monkeypatch, capsys):
+def test_triage_of_a_url_whose_capture_is_still_in_flight(
+    env, zotero, monkeypatch, capsys, symptom
+):
+    """One case per symptom, so a fix to either one alone turns that case XPASS."""
     monkeypatch.setattr(cli, "fetch_title", _titles({}))
     assert cli.main(["--message", f"see {OTHER}", "--project", "p"]) == 0  # binds the index
     # Positive control: triage of a completed capture works.
@@ -641,9 +645,13 @@ def test_triage_of_a_url_whose_capture_is_still_in_flight(env, zotero, monkeypat
     # It must not read (or write) some other resource on behalf of this URL. Until
     # 6b4f7a3 it sent GET /items/, the whole-library listing; that part is fixed.
     assert [r[1] for r in zotero.state.requests[before:]] == []
-    # It must say why it cannot triage yet, as the not-found path does.
-    with known_defect():
-        assert (rc, PAPER in err) == (2, True)
+    # It must refuse the way the not-found path does: exit 2, naming the URL.
+    if symptom == "exit_code":
+        with known_defect():
+            assert rc == 2
+    else:
+        with known_defect():
+            assert PAPER in err
 
 
 # --- the retry queue: capture -> health -> scripts/drain_queue.py -> health -----
@@ -755,7 +763,11 @@ def test_a_drain_from_a_stale_root_does_not_report_recovery(env, zotero, monkeyp
     "Washington,_D.C.' is POSTed as a different item, '...Washington,_D.C', while the "
     "queued URL is never written and stays queued until it is abandoned",
 )
-def test_a_drain_files_the_url_that_was_queued_not_a_trimmed_one(env, zotero, monkeypatch, capsys):
+@pytest.mark.parametrize("symptom", ["filed_in_zotero", "held_in_index"])
+def test_a_drain_files_the_url_that_was_queued_not_a_trimmed_one(
+    env, zotero, monkeypatch, capsys, symptom
+):
+    """One case per store, so a fix that reaches only one of them turns that case XPASS."""
     queued = "https://en.wikipedia.org/wiki/Washington,_D.C."
     # How such a URL gets queued: a markdown link keeps its final full stop.
     assert extract_urls(f"[DC]({queued})") == [queued]
@@ -770,9 +782,12 @@ def test_a_drain_files_the_url_that_was_queued_not_a_trimmed_one(env, zotero, mo
     assert PAPER in [p["url"] for p in zotero.posted()]
     # Fixed on master (d47b832): it is no longer reported as recovered.
     assert f"  still failing: {queued}" in out
-    with known_defect():
-        assert sorted(p["url"] for p in zotero.posted()) == sorted([PAPER, queued])
-        assert set(_index_rows(env)) == {PAPER, queued}
+    if symptom == "filed_in_zotero":
+        with known_defect():
+            assert sorted(p["url"] for p in zotero.posted()) == sorted([PAPER, queued])
+    else:
+        with known_defect():
+            assert sorted(_index_rows(env)) == sorted([PAPER, queued])
 
 
 def test_drain_dry_run_lists_without_writing(env, zotero, monkeypatch, capsys):
@@ -965,7 +980,10 @@ def test_source_delta_buckets_exactly_and_its_report_recaptures_nothing(
     "bucket_items then count every seen: date, so a 2020 sighting is printed as a "
     "'Prior run in window' of a 30-day report and makes the item 'Persisting'",
 )
-def test_source_delta_counts_only_runs_inside_the_window(env, zotero, monkeypatch, capsys):
+@pytest.mark.parametrize("symptom", ["header", "bucket"])
+def test_source_delta_counts_only_runs_inside_the_window(env, zotero, monkeypatch, capsys, symptom):
+    """One case per symptom: both come from one unfiltered `seen_dates`, but a fix
+    could reach only the header or only the bucketing, and that must turn red."""
     zotero.seed(
         "OLDANDNW",
         PAPER,
@@ -983,12 +1001,15 @@ def test_source_delta_counts_only_runs_inside_the_window(env, zotero, monkeypatc
     lines = capsys.readouterr().out.splitlines()
     # Positive control: the in-window prior run is reported.
     assert f"- **`Other`** — `{OTHER}` — last seen 2026-11-20, not surfaced this run" in lines
-    with known_defect():
-        assert lines[4] == (
-            "**Window:** last 30 days · **This run:** 2026-12-01 · "
-            "**Prior runs in window:** 1 (2026-11-20)"
-        )
-        assert f"- **`Paper`** — `{PAPER}` — first surfaced today" in lines
+    if symptom == "header":
+        with known_defect():
+            assert lines[4] == (
+                "**Window:** last 30 days · **This run:** 2026-12-01 · "
+                "**Prior runs in window:** 1 (2026-11-20)"
+            )
+    else:
+        with known_defect():
+            assert f"- **`Paper`** — `{PAPER}` — first surfaced today" in lines
 
 
 def test_source_delta_rejects_a_bad_window_and_reports_a_failed_query(
@@ -1056,7 +1077,7 @@ def test_show_claims_explains_a_source_from_the_local_index_only(env, zotero, mo
 @pytest.mark.xfail(
     strict=True,
     raises=KnownDefect,
-    reason="claims.search_claims (claims.py:145) binds --limit straight into SQL "
+    reason="claims.search_claims (claims.py:362-363) binds --limit straight into SQL "
     "'LIMIT ?', so show_claims --limit -1 returns every match; the repo's own "
     "_limit_clause refuses negative limits for exactly this reason",
 )
@@ -1073,14 +1094,8 @@ def test_show_claims_refuses_a_negative_limit(env, zotero, monkeypatch, capsys):
             _run_script(monkeypatch, show_claims, "--search", "per", "--limit", "-1")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="claims.search_claims (claims.py:144) puts the term into LIKE unescaped, "
-    "so '_' and '%' are wildcards: searching 'snake_case' matches a claim that says "
-    "'Snake-case'",
-)
 def test_show_claims_search_is_a_literal_substring(env, zotero, monkeypatch, capsys):
+    """Regression: '_' and '%' were LIKE wildcards in --search (fixed in d884c16)."""
     _cite_three(monkeypatch)
     show_claims = _load_script("show_claims")
     capsys.readouterr()
@@ -1089,8 +1104,7 @@ def test_show_claims_search_is_a_literal_substring(env, zotero, monkeypatch, cap
     assert capsys.readouterr().out.splitlines()[-1] == "1 claim(s) matching 'Snake-case'"
 
     assert _run_script(monkeypatch, show_claims, "--search", "snake_case") == 0
-    with known_defect():
-        assert capsys.readouterr().out.splitlines() == ["", "0 claim(s) matching 'snake_case'"]
+    assert capsys.readouterr().out.splitlines() == ["", "0 claim(s) matching 'snake_case'"]
 
 
 # --- scripts/backfill_titles.py ------------------------------------------------
