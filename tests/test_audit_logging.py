@@ -660,7 +660,10 @@ def test_drain_names_the_url_and_error_for_each_failure_and_is_silent_on_recover
     def replay(entry):
         if entry["url_canonical"] == URL_B:
             raise RuntimeError("zotero down")
-        return CaptureResult()  # no errors, no deferrals: a clean run
+        # A clean run that wrote the item: drain counts a replay as recovered
+        # only when the index then holds a Zotero item for the URL.
+        insert_url(tmp_db, entry["url_canonical"], "RECOVKEY", date(2026, 12, 2))
+        return CaptureResult()  # no errors, no deferrals
 
     caplog.set_level(logging.DEBUG, logger=PACKAGE_LOGGER)
     result = drain(tmp_db, replay=replay)
