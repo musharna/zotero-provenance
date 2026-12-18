@@ -9,6 +9,7 @@ import socket
 import idna
 from bs4 import BeautifulSoup
 from linkify_it import LinkifyIt
+from linkify_it import main as _linkify_main
 from markdown_it import MarkdownIt
 from markdown_it.common.utils import replaceEntityPattern
 from urllib.parse import SplitResult, unquote, unquote_plus, urlsplit, urlunsplit
@@ -93,6 +94,14 @@ _LINKIFY = LinkifyIt()
 # Only real schemes. Fuzzy matching would linkify "example.com" and bare emails,
 # which are not citations and would flood the collection.
 _LINKIFY.set({"fuzzy_link": False, "fuzzy_email": False, "fuzzy_ip": False})
+
+# How far past its scheme linkify will scan one match. linkify-it-py 2.2.1 added
+# this bound (a ReDoS guard) and ends a longer URL AT it, mid-address. The value
+# is read from linkify where it has one; 2.2.0 has none and scans on, and the
+# same bound is applied to it so a message cites the same URLs whichever
+# version is installed (pyproject allows both).
+_LINKIFY_SCAN_CAP: int = getattr(_linkify_main, "MAX_LENGTH", 10_000)
+_WHITESPACE_RE = re.compile(r"\s")
 
 # A closer is evidence that the URL ended only when its OPENER sits immediately
 # in front of the match. An unmatched quote or bracket proves nothing, which is
@@ -462,6 +471,12 @@ def bare_urls(text: str) -> list[str]:
         # "see (https://example.org/foo)" ends on a space and is untouched.
         if scan[match.last_index : match.last_index + 1] == "(":
             continue
+        # Same reasoning again: a match linkify may have stopped at its scan cap
+        # is a prefix of whatever address runs on past it. Such a URL is refused
+        # rather than cut to the part that fit; a markdown link's destination
+        # is the parser's extent, not linkify's, and is taken whole at any length.
+        if _linkify_window_ran_out(scan, match):
+            continue
         raw = _strip_paired_closer(scan, match.index, raw)
         raw = _trim_prose_url(strip_illegal_tail(raw))
         # Each step above only shortened `raw` from the end, so the address is
@@ -470,6 +485,25 @@ def bare_urls(text: str) -> list[str]:
         if is_storable_url(url):
             found.append(url)
     return found
+
+
+def _linkify_window_ran_out(scan: str, match) -> bool:
+    """True when linkify's scan window closed before this URL is known to end.
+
+    linkify (2.2.1 on) matches only the `_LINKIFY_SCAN_CAP` characters after the
+    scheme's colon. A longer address comes back as the part that fit, or less
+    when the cut falls in punctuation linkify then trims, so the match's own
+    length cannot tell a cut from an address that ended. The text can: an
+    address that ended is followed by whitespace before the window closes,
+    unless the window already reaches the end of the text. The same window is
+    applied to 2.2.0, which has none, so either version cites the same URLs.
+    It errs towards refusing: a URL followed by a window's worth of text with
+    no whitespace in it is refused too, which stores nothing rather than a guess.
+    """
+    window_end = match.index + len(match.schema) + _LINKIFY_SCAN_CAP
+    if window_end >= len(scan):
+        return False
+    return _WHITESPACE_RE.search(scan, match.last_index, window_end + 1) is None
 
 
 def strip_illegal_tail(url: str) -> str:

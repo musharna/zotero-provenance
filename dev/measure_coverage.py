@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from contextlib import closing
 import pathlib
 import sqlite3
 import sys
@@ -180,7 +181,7 @@ def main() -> int:
         print(f"no index at {real_db}", file=sys.stderr)
         return 2
 
-    with sqlite3.connect(real_db) as conn:
+    with closing(sqlite3.connect(real_db)) as conn:
         earliest = conn.execute("SELECT MIN(first_seen) FROM url_index").fetchone()[0]
     since = args.since or earliest
     if not since:

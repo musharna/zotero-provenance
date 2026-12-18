@@ -22,6 +22,7 @@ this audit does not edit.
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import gc
 import hashlib
@@ -38,8 +39,6 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
-
-from conftest import KnownDefect, known_defect
 
 from zotero_capture import cli, health_ledger, sqlite_cache, title_fetcher
 from zotero_capture.capture import capture_message
@@ -182,9 +181,8 @@ def test_the_capture_path_emits_no_unclosed_database_warning(tmp_path):
     zotero = MagicMock()
     zotero.post_webpage_item.return_value = "NEWKEY"
     zotero.add_tags.return_value = True
-    with warnings.catch_warnings(record=True) as seen:
-        warnings.simplefilter("always", ResourceWarning)
-        result = capture_message(
+    result, unclosed = _unclosed_during(
+        lambda: capture_message(
             message="See https://fixturehost.org/one and https://fixturehost.org/two.",
             project_slug="home",
             context=None,
@@ -193,21 +191,106 @@ def test_the_capture_path_emits_no_unclosed_database_warning(tmp_path):
             zotero=zotero,
             title_fetcher=lambda url: f"Title of {url}",
         )
-        gc.collect()
+    )
     assert result.urls_new == 2
     assert [e.code for e in result.errors] == []
-    unclosed = [str(w.message) for w in seen if issubclass(w.category, ResourceWarning)]
     assert unclosed == []
 
     # Positive control for the instrument itself: a connection really left
     # open IS reported by the same recorder, so the empty list above is not an
     # instrument that cannot see.
-    with warnings.catch_warnings(record=True) as seen:
-        warnings.simplefilter("always", ResourceWarning)
+    def leak() -> None:
         leaked = sqlite3.connect(db)
         del leaked
+
+    _, unclosed = _unclosed_during(leak)
+    assert len([m for m in unclosed if "unclosed database" in m]) == 1
+
+
+def _unclosed_during(call):
+    """(call's result, the unclosed-resource warnings emitted while it ran).
+
+    The collector runs FIRST, outside the recording: a connection some earlier
+    test left in a reference cycle is freed whenever the collector next runs,
+    and with the recording window as the first collection after it, its warning
+    was charged to this path. CI's second (non-root) pass of #108 failed that
+    way, on a connection scripts/verify_dois.py opened in another test file.
+    """
+    gc.collect()
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always", ResourceWarning)
+        result = call()
         gc.collect()
-    assert len([w for w in seen if "unclosed database" in str(w.message)]) == 1
+    return result, [str(w.message) for w in seen if issubclass(w.category, ResourceWarning)]
+
+
+@pytest.mark.skipif(
+    sys.version_info < (3, 13), reason="sqlite3 warns about unclosed connections from 3.13"
+)
+def test_the_recorder_does_not_charge_a_path_with_an_earlier_leak(tmp_path):
+    """A connection leaked into a cycle BEFORE the call is not the call's.
+
+    Seen failing with the recorder as it was (no collection before the window):
+    the cycle below was reported as the no-op's unclosed database.
+    """
+    db = _fresh_index(tmp_path / "url_index.db")
+
+    def leak_into_a_cycle() -> None:
+        holder: dict = {"conn": sqlite3.connect(db)}
+        holder["self"] = holder  # only the collector can free this
+
+    gc.collect()
+    gc.disable()  # so nothing collects the cycle before the recorder does
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)
+            leak_into_a_cycle()
+            _, unclosed = _unclosed_during(lambda: None)
+    finally:
+        gc.enable()
+    assert unclosed == []
+
+    # Positive control: a leak made DURING the call is still charged to it.
+    gc.disable()
+    try:
+        _, unclosed = _unclosed_during(leak_into_a_cycle)
+    finally:
+        gc.enable()
+    assert len([m for m in unclosed if "unclosed database" in m]) == 1
+
+
+def _unclosing_connects(source: str) -> list[int]:
+    """Lines where `sqlite3.connect(...)` is itself the `with` item."""
+    return [
+        item.context_expr.lineno
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.With)
+        for item in node.items
+        if isinstance(item.context_expr, ast.Call)
+        and ast.unparse(item.context_expr.func) == "sqlite3.connect"
+    ]
+
+
+def test_no_shipped_code_uses_a_connection_as_its_own_closer():
+    """The class behind verify_dois's leak, held for everything that ships.
+
+    Test files are not scanned: a test's connection is freed when the test
+    returns unless something cycles it, and the recorder above no longer
+    charges one test's leak to another.
+    """
+    root = Path(__file__).resolve().parents[1]
+    files = [p for d in ("scripts", "dev", "hooks") for p in (root / d).rglob("*.py")]
+    # Positive controls: the walk reaches the code, and the scan sees the pattern
+    # and passes the closing form.
+    assert len(files) > 20
+    assert _unclosing_connects("with sqlite3.connect(p) as conn:\n    pass\n") == [1]
+    assert _unclosing_connects("with closing(sqlite3.connect(p)) as conn:\n    pass\n") == []
+    found = [
+        f"{p.relative_to(root)}:{line}"
+        for p in files
+        for line in _unclosing_connects(p.read_text())
+    ]
+    assert found == []
 
 
 def test_capture_closes_every_connection_on_success_and_on_a_failed_post(tmp_path, sqlite_tracker):
@@ -401,15 +484,11 @@ def test_repair_urls_apply_closes_its_connections(tmp_path, monkeypatch, sqlite_
     assert sqlite_tracker.still_open(mark) == 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason=(
-        "verify_dois.main reads the index under `with sqlite3.connect(...)`, "
-        "which commits but never closes, so the connection outlives the read"
-    ),
-)
 def test_verify_dois_closes_the_index_connection(tmp_path, monkeypatch, sqlite_tracker, capsys):
+    """Regression: verify_dois read the index under `with sqlite3.connect(...)`,
+    which commits but never closes, so the connection outlived the read until the
+    collector reached it (inside another test's recording window, in #108's CI).
+    """
     import verify_dois
 
     db = _fresh_index(tmp_path / "url_index.db")
@@ -426,8 +505,7 @@ def test_verify_dois_closes_the_index_connection(tmp_path, monkeypatch, sqlite_t
     assert "library rows : 2\n" in out
     assert "DOIs found   : 1\n" in out
     assert sqlite_tracker.opened_since(mark) == 1
-    with known_defect():
-        assert sqlite_tracker.still_open(mark) == 0
+    assert sqlite_tracker.still_open(mark) == 0
 
 
 # --- HTTP: the title fetcher's own client ------------------------------------

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import sqlite3
+from contextlib import closing
 import sys
 from pathlib import Path
 
@@ -44,7 +45,8 @@ def main() -> int:
     args = p.parse_args()
 
     db_path = load_config().db_path
-    with sqlite3.connect(db_path) as conn:
+    # A connection's own `with` ends a transaction; it does not close.
+    with closing(sqlite3.connect(db_path)) as conn:
         urls = [r[0] for r in conn.execute("SELECT url_canonical FROM url_index")]
 
     by_url: dict[str, str] = {}

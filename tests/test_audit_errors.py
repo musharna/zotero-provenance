@@ -26,6 +26,7 @@ import json
 import logging
 import signal
 import sqlite3
+from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from ipaddress import ip_address
 from pathlib import Path
@@ -366,7 +367,7 @@ def test_triage_refuses_a_foreign_index_and_a_stale_root_before_any_request(
     capsys.readouterr()
     calls_before = len(lib.calls)
 
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("UPDATE index_identity SET collection_key = 'ELSEWHER'")
     assert cli.main(["--triage", URL]) == 2
     err = capsys.readouterr().err
@@ -374,7 +375,7 @@ def test_triage_refuses_a_foreign_index_and_a_stale_root_before_any_request(
     assert err.rstrip().endswith("(differing: collection_key)")
     assert len(lib.calls) == calls_before
 
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("UPDATE index_identity SET collection_key = ?", (COLL,))
     monkeypatch.setattr(cli, "installed_version", lambda: "0.0.1")
     assert cli.main(["--triage", URL]) == 3
@@ -968,7 +969,7 @@ def test_a_stale_claim_is_settled_by_asking_zotero_and_a_failed_ask_is_named(db)
     """_resolve_claim's question to Zotero is itself an error path: a 500 there
     must surface as a named zotero_error, and leave the claim for next time."""
     old = (datetime.now(timezone.utc) - timedelta(seconds=cap.STALE_CLAIM_S + 60)).isoformat()
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn, conn:
         for url, key in ((URL, "PEND2345"), (OTHER, "PEND6789")):
             conn.execute(
                 "INSERT INTO url_index (url_canonical, zotero_key, first_seen, last_seen,"
