@@ -676,7 +676,7 @@ def _is_real_hostname(host: str) -> bool:
 
 # A DOI is a registrant prefix "10." plus four or more digits, then "/", then a
 # suffix that must not be empty. Anything else on doi.org names no document.
-DOI_PATH_RE = re.compile(r"^10\.\d{4,9}/\S+$")
+DOI_PATH_RE = re.compile(r"^10\.\d{4,9}/\S+\Z")
 
 # The hosts that resolve a DOI. ONE definition: the title resolver and the DOI
 # gate each kept their own list, and this one was shorter, so a malformed
@@ -832,16 +832,19 @@ def site_of(url: str) -> str:
 
     An unparseable authority is no site, "": the caller's `not theirs` reads it
     as no claim, which is the same crude direction.
+
+    The HOST, not the authority. Cutting `netloc` at its first colon read
+    `user:pw@fixturehost.org` as the site "user", so a page answered at such an
+    address disowned its own same-site `<base href>` -- the manufactured refusal
+    above -- and cut every IPv6 literal to "[2606", so two different addresses
+    looked like one site.
     """
     parts = split_url(url)
     if parts is None:
         return ""
-    # The host, not the netloc split at ":": that read "user:pw@example.org" as
-    # the site "user", so a page fetched with userinfo disowned its own <base>,
-    # and every IPv6 host as the site "[2606".
     host = parts.hostname or ""
     labels = [x for x in host.split(".") if x]
-    return ".".join(labels[-2:])
+    return ".".join(labels[-2:]) if len(labels) >= 2 else host
 
 
 def declared_base(head: bytes) -> str:

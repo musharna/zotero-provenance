@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,11 +35,14 @@ from zotero_capture.snapshot import (  # noqa: E402
     format_snapshot_report,
     format_verify_report,
     HASH_MAX_BYTES,
+    MAX_PENALTY_S,
+    _HostPacer,
     hash_page,
     page_is_visible,
     snapshot,
     verify,
 )
+from zotero_capture.sqlite_cache import _host_boundary  # noqa: E402
 from zotero_capture.title_fetcher import build_fetch_client  # noqa: E402
 from zotero_capture.logging_setup import configure_cli_logging  # noqa: E402
 
@@ -48,6 +52,12 @@ ZOTERO_TIMEOUT_S = 30.0
 # wait between unrelated sites for nothing while still letting a burst of pages
 # from one small site go out back to back.
 DEFAULT_SLEEP_S = 2.0
+# The longest `--sleep` a run can keep. `time.sleep` converts its argument to
+# nanoseconds and overflows past ~9.2e9 s -- a FINITE value, so `isfinite` was
+# not the test -- and the pacer sleeps up to this plus the largest penalty a
+# host can ask for. `threading.TIMEOUT_MAX` is the bound the platform publishes
+# for that same conversion.
+MAX_SLEEP_S = threading.TIMEOUT_MAX - MAX_PENALTY_S
 
 
 def main() -> int:
@@ -112,6 +122,29 @@ def main() -> int:
     if args.limit is not None and args.limit < 0:
         p.error("--limit must be >= 0")
 
+    # 0 read nothing and stamped sha256("") onto the item as its provenance; a
+    # negative cap sliced `chunk[:max_bytes - read]` from the END of whichever
+    # chunk came first and recorded the span as negative. Neither is a cap.
+    if args.max_bytes < 1:
+        p.error("--max-bytes must be >= 1")
+
+    # `time.sleep` refuses a negative or NaN delay and overflows on any delay
+    # it cannot convert to nanoseconds, infinite or merely huge. The probe below
+    # is the first thing to call it -- at the first corroborated 404, hours into
+    # a run, taking the unprinted report with it -- and the pacer, under a
+    # host's backoff, overflows on less than the probe does. Written so NaN
+    # fails it: every comparison with NaN is false.
+    if not 0 <= args.sleep <= MAX_SLEEP_S:
+        p.error(f"--sleep must be between 0 and {MAX_SLEEP_S:.0f} seconds")
+
+    # The engine refuses a filter that names no host, as a ValueError after
+    # both clients are built. Asked of the engine's own rule, not a copy of it.
+    if args.only_host is not None:
+        try:
+            _host_boundary(args.only_host)
+        except ValueError as e:
+            p.error(f"--only-host: {e}")
+
     config = load_config()
     db_path = config.db_path
 
@@ -120,9 +153,17 @@ def main() -> int:
     def clock() -> str:
         return datetime.now(timezone.utc).isoformat()
 
+    # Every request this CLI sends, page or probe, goes out through this. The
+    # engine paces the pages it asks for, but it never sees the probe below, so
+    # on its own it timed the next request to that host from the 404 and sent
+    # it the moment the probe returned. One `_HostPacer`, stamped where the
+    # requests actually leave, rather than a second copy of the rule.
+    sent = _HostPacer(args.sleep, sleeper=time.sleep, monotonic=time.monotonic)
+
     with build_fetch_client(timeout=FETCH_TIMEOUT_S) as http:
 
         def hasher(url: str, max_bytes: int):
+            sent.wait(url)
             return hash_page(url, client=http, max_bytes=max_bytes)
 
         def visible(url: str) -> bool:
@@ -133,9 +174,14 @@ def main() -> int:
             one that just 404'd, so firing it immediately would break the spacing
             the run promises. Any error other than a clean 404/410 answers False,
             because the question is "did we SEE it", and a timeout did not.
+
+            The full delay is kept even when `sent` would wait less: a 404 that
+            came through a redirect was served by the host probed here, which
+            `sent` knows only by the name that was asked for.
             """
             if args.sleep:
                 time.sleep(args.sleep)
+            sent.wait(url)
             return page_is_visible(url, client=http)
 
         if args.verify:

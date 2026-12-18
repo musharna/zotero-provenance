@@ -38,7 +38,8 @@ import re
 import subprocess
 from collections.abc import Mapping
 from typing import Any
-from urllib.parse import urlsplit
+
+from .url_processing import split_url
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,38 @@ logger = logging.getLogger(__name__)
 # fragment, a query, or a trailing `.git@sha` must not be swallowed into the
 # name and then queried as if it were one.
 _NAME = r"[A-Za-z0-9_.-]+"
-_SLUG_RE = re.compile(rf"^/({_NAME})/({_NAME})/?$")
+_SLUG_RE = re.compile(rf"^/({_NAME})/({_NAME})/?\Z")
+_NAME_RE = re.compile(_NAME)
+# "." and ".." pass `_NAME` but are not names: GitHub reserves them, and httpx
+# resolves them as path segments, so `/repos/../user` is a request for `/user`.
+_DOT_SEGMENTS = frozenset({".", ".."})
+# GitHub's own caps. Past them a string names nothing GitHub can hold, and an
+# unbounded one fails to build as a request at all (httpx: "URL too long").
+_OWNER_MAX = 39
+_REPO_MAX = 100
+
+
+def _is_name(part: object, limit: int = _REPO_MAX) -> bool:
+    """Whether `part` can stand as an owner or repo in an API path unchanged."""
+    return (
+        isinstance(part, str)
+        and len(part) <= limit
+        and part not in _DOT_SEGMENTS
+        and _NAME_RE.fullmatch(part) is not None
+    )
+
+
+def _is_sendable_token(token: str) -> bool:
+    """Whether `token` can be encoded into an Authorization header at all.
+
+    httpx encodes header values as ASCII, so a non-ASCII character -- a pasted
+    zero-width space, a smart quote -- raises UnicodeEncodeError while the
+    request is being built. Narrower checks (whitespace, control characters)
+    are deliberately not made here: those values reach the transport as
+    before, which refuses or GitHub answers 401, and either is UNKNOWN.
+    """
+    return token.isascii()
+
 
 VISIBLE = "visible"  # exists; we could not see it anonymously
 UNKNOWN = "unknown"  # this token cannot see it either, or we could not ask
@@ -59,8 +91,10 @@ def repo_slug(url: str) -> tuple[str, str] | None:
     a URL that is merely hosted on github.com -- a gist, a raw file, an org
     profile -- is not a repository and must not be asked about as one.
     """
-    parts = urlsplit(url)
-    if parts.hostname not in ("github.com", "www.github.com"):
+    # `urlsplit` raises on an unbalanced bracket; a URL whose authority cannot
+    # be parsed names no repository.
+    parts = split_url(url)
+    if parts is None or parts.hostname not in ("github.com", "www.github.com"):
         return None
     m = _SLUG_RE.match(parts.path)
     if not m:
@@ -72,22 +106,33 @@ def repo_slug(url: str) -> tuple[str, str] | None:
     # reserved first segments do look like owners. None of these is a user.
     if owner.lower() in {"settings", "orgs", "sponsors", "features", "about"}:
         return None
-    if not repo:
+    # After the strip: "..git" leaves ".", and "." is not a repository.
+    if not _is_name(owner, _OWNER_MAX) or not _is_name(repo):
         return None
     return owner, repo
 
 
 def read_token(env: Mapping[str, str] | None = None) -> str:
-    """A token, or "" when there is none. Never cached, never written down."""
+    """A token, or "" when there is none. Never cached, never written down.
+
+    A value that cannot be sent as a credential at all (non-ASCII) is no token:
+    it is reported and "" is returned. Such a `GITHUB_TOKEN` is NOT replaced
+    by `gh`'s identity -- the person named a credential, and silently using a
+    different one would be a guess.
+    """
     source: Mapping[str, str] = os.environ if env is None else env
     token = (source.get("GITHUB_TOKEN") or "").strip()
     if token:
-        return token
+        return _sendable_or_empty(token, "GITHUB_TOKEN")
     try:
+        # errors="replace": bytes that are not UTF-8 become U+FFFD instead of
+        # raising UnicodeDecodeError out of a function that promises "" for no
+        # token. A replaced token is non-ASCII, so it is refused below.
         out = subprocess.run(
             ["gh", "auth", "token"],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=15,
         )
     except (OSError, subprocess.SubprocessError) as e:
@@ -96,7 +141,19 @@ def read_token(env: Mapping[str, str] | None = None) -> str:
     if out.returncode != 0:
         logger.info("gh could not supply a token: %s", (out.stderr or "").strip()[:120])
         return ""
-    return (out.stdout or "").strip()
+    token = (out.stdout or "").strip()
+    return _sendable_or_empty(token, "gh auth token") if token else ""
+
+
+def _sendable_or_empty(token: str, source: str) -> str:
+    if _is_sendable_token(token):
+        return token
+    # The value itself is never logged: it is a credential, malformed or not.
+    logger.warning(
+        "%s holds a non-ASCII value, which cannot be sent as a credential; not using it",
+        source,
+    )
+    return ""
 
 
 def repo_visibility(slug: tuple[str, str], *, client: Any, token: str) -> str:
@@ -109,7 +166,22 @@ def repo_visibility(slug: tuple[str, str], *, client: Any, token: str) -> str:
     """
     if not token:
         return UNKNOWN
+    if not _is_sendable_token(token):
+        # Encoding the header would raise out of the request; no request can
+        # be made with this value, so the answer is "could not ask".
+        logger.warning("the token cannot be sent as a credential; treating as unknown")
+        return UNKNOWN
     owner, repo = slug
+    # The parts are interpolated into a path that carries the credential. One
+    # that is not a name -- "..", "b/../../user", "b?x" -- would send the token
+    # to another endpoint and read THAT endpoint's 200 as this repo's.
+    if not _is_name(owner, _OWNER_MAX) or not _is_name(repo):
+        logger.warning("not a repository name, not asked: %.120r", slug)
+        return UNKNOWN
+    # A request that cannot be made (an `httpx.HTTPError`, or the production
+    # client's `UnsafeHostError` when api.github.com does not resolve) RAISES:
+    # the caller reports it per row as "could not ask" and counts it UNKNOWN,
+    # which is a different message from GitHub answering 404.
     resp = client.get(
         f"https://api.github.com/repos/{owner}/{repo}",
         headers={
