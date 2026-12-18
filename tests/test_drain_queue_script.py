@@ -480,7 +480,7 @@ def test_an_entry_leaves_the_queue_only_when_written_or_abandoned(
 
 
 def test_a_url_excluded_since_it_was_queued_is_dropped_not_forced_in(
-    harness: Harness, config: Config
+    harness: Harness, config: Config, capsys
 ) -> None:
     """The documented reason the replay goes through capture's own rules: a
     URL excluded after it was queued is not written by the back door."""
@@ -495,6 +495,11 @@ def test_a_url_excluded_since_it_was_queued_is_dropped_not_forced_in(
     # Positive control in the same pass: the ordinary entry is still written.
     assert _posted(harness) == [URL]
     assert _queued(db) == []
+    # Nothing was written for the excluded one, so it is not "recovered".
+    out = capsys.readouterr().out
+    assert f"recovered: {URL}" in out
+    assert f"recovered: {excluded}" not in out
+    assert f"dropped: {excluded}  (now excluded; nothing written)" in out
 
 
 # --- the replay's own invariants --------------------------------------------

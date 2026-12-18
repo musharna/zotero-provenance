@@ -42,18 +42,22 @@ _RECOVERED = "recovered"
 _WAITING = "waiting"
 # Attempted and not recovered.
 _FAILED = "failed"
+# The URL has since been excluded: dequeued on purpose, with nothing written.
+_DROPPED = "dropped"
 
 
 @dataclass
 class DrainResult:
     examined: int = 0
     recovered: int = 0
+    dropped: int = 0
     still_failing: int = 0
     abandoned: int = 0
     would_retry: int = 0
     # Split by outcome. A single list of "everything the drain touched" is the
     # shape that let prune report refused items as trashed.
     recovered_urls: list[str] = field(default_factory=list)
+    dropped_urls: list[str] = field(default_factory=list)
     still_failing_urls: list[str] = field(default_factory=list)
     abandoned_urls: list[str] = field(default_factory=list)
 
@@ -118,6 +122,11 @@ def drain(
             result.recovered += 1
             result.recovered_urls.append(url)
             continue
+        if verdict == _DROPPED:
+            dequeue_retry(db_path, url)
+            result.dropped += 1
+            result.dropped_urls.append(url)
+            continue
         if verdict == _FAILED:
             uncounted.append((entry, why))
         result.still_failing += 1
@@ -158,8 +167,9 @@ def _judge(db_path, url: str, outcome: object) -> tuple[str, str]:
             return _FAILED, str(getattr(e, "message", "") or getattr(e, "code", ""))
     if getattr(outcome, "urls_seen", None) == 0 and getattr(outcome, "urls_excluded", 0):
         # The URL has since been excluded. Dropping it is deliberate: a drain
-        # must not force in a source the rules now refuse.
-        return _RECOVERED, ""
+        # must not force in a source the rules now refuse. It is not a
+        # recovery, though: nothing was written, and the report says so.
+        return _DROPPED, ""
     row = lookup_url(db_path, url)
     if row is None or not row["zotero_key"]:
         why = "the replay reported no error, but no Zotero item is indexed for this URL"
@@ -202,6 +212,9 @@ def format_drain_report(result: DrainResult, *, dry_run: bool) -> list[str]:
         lines += [f"  would abandon: {url}" for url in result.abandoned_urls]
     else:
         lines += [f"  recovered: {url}" for url in result.recovered_urls]
+        lines += [
+            f"  dropped: {url}  (now excluded; nothing written)" for url in result.dropped_urls
+        ]
         lines += [f"  still failing: {url}" for url in result.still_failing_urls]
         lines += [
             f"  abandoned: {url}  (after {RETRY_MAX_ATTEMPTS} attempts)"
@@ -213,6 +226,8 @@ def format_drain_report(result: DrainResult, *, dry_run: bool) -> list[str]:
         lines.append(f"would retry   : {result.would_retry}")
     else:
         lines.append(f"recovered     : {result.recovered}")
+        if result.dropped:
+            lines.append(f"dropped       : {result.dropped}")
         lines.append(f"still failing : {result.still_failing}")
     lines.append(f"abandoned     : {result.abandoned}")
     if result.abandoned:

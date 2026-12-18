@@ -963,6 +963,11 @@ refusals on its own.
   queued URL (bare, then `<url>`, then `"url"`); a URL no such message gives
   back is never written, stays queued as still failing, and counts an attempt
   like any other failed retry.
+- **A URL excluded since it was queued was reported `recovered`.** The drain
+  drops it on purpose (it must not force in a source the rules now refuse), but
+  nothing was written for it, and the report counted it as a recovery. It is now
+  listed as `dropped: <url>  (now excluded; nothing written)` with its own count,
+  printed only when there is one. Found by the CI review of #105.
 
 ## 0.66.0 — 2026-11-15
 
