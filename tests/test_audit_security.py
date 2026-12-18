@@ -21,7 +21,7 @@ import os
 import sqlite3
 import stat
 import sys
-from contextlib import closing, suppress
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 
@@ -34,7 +34,7 @@ from zotero_capture.doi_gate import run_ghostcite
 from zotero_capture.github_visibility import UNKNOWN, VISIBLE, repo_slug, repo_visibility
 from zotero_capture.sqlite_cache import init_db
 from zotero_capture.title_fetcher import build_fetch_client
-from zotero_capture.zotero_client import ZoteroClient
+from zotero_capture.zotero_client import ZoteroClient, ZoteroError
 
 # A documentation-range-free public address (GitHub's own) for the guard's
 # resolver seam: public, so the guard lets it through, and never dialled,
@@ -360,8 +360,9 @@ def test_the_zotero_api_key_is_not_carried_off_host_by_a_redirect() -> None:
         transport=httpx.MockTransport(handler),
     ) as client:
         # Not followed, a 3xx is not a 4xx, so the client reads its empty body as
-        # the item and the JSON decode fails. What matters is where requests went.
-        with suppress(json.JSONDecodeError):
+        # the item, which is not JSON: ZoteroError. What matters is where
+        # requests went.
+        with pytest.raises(ZoteroError, match="302 response is not JSON"):
             client.get_item_tags("ABCD2345")
 
     # Positive control: the one request went where it was meant to, credentialed;
