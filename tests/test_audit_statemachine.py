@@ -28,7 +28,6 @@ from pathlib import Path
 
 import pytest
 
-from conftest import KnownDefect, known_defect
 
 import zotero_capture.capture as cap
 from zotero_capture.capture import STALE_CLAIM_S, capture_message
@@ -420,12 +419,6 @@ def test_a_refused_replay_is_not_reported_as_recovered(monkeypatch, tmp_path, ca
     assert f"recovered: {URL}" not in out, out
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="drain_queue.py:85-98 replays the bare URL as prose, so a queued autolink URL "
-    "holding a literal '&amp;' is re-extracted as '&' and a different URL is written",
-)
 def test_drain_replays_exactly_the_url_that_was_queued(monkeypatch, tmp_path) -> None:
     from zotero_capture.url_processing import canonicalize, extract_urls
 
@@ -441,8 +434,7 @@ def test_drain_replays_exactly_the_url_that_was_queued(monkeypatch, tmp_path) ->
     assert _run_drain_queue(monkeypatch, tmp_path, z) == 0
     assert z.posts[0][0] == OTHER
     assert lookup_url(db, OTHER) is not None
-    with known_defect():
-        assert [u for u, _k in z.posts] == [OTHER, queued[0]], "a different URL was written"
+    assert [u for u, _k in z.posts] == [OTHER, queued[0]], "a different URL was written"
     assert lookup_url(db, queued[0]) is not None
 
 

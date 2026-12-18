@@ -943,17 +943,14 @@ fail there and a positive control beside it.
   (no Location) was read like a page, so "Object moved" became the cited work's
   title. Only a 2xx is read now.
 
-### `drain_queue` could dequeue a source it never wrote
+### `drain_queue` replayed without the index identity, and could write a different URL
 
-All three reproduced on 0.66.0 against a fake Zotero client before anything was
-changed (`tests/test_drain_queue_script.py`).
+Both reproduced on 0.66.0 against a fake Zotero client before anything was
+changed (`tests/test_drain_queue_script.py`). A refused replay is kept queued,
+uncounted, by `drain()` itself ("`drain_queue` reported sources as recovered
+that nothing had written", above), so the script no longer checks for
+refusals on its own.
 
-- **A refused replay was counted as recovered.** When capture refuses a whole
-  run (a stale plugin root, an index of another library) it returns no errors
-  and no deferrals, and the drain read that as a clean write: the entry was
-  dequeued and reported `recovered` with nothing in Zotero. A refusal now
-  leaves the entry queued, reported `still failing` with the refusal as its
-  reason, and no attempt is counted against it.
 - **The drain skipped the index-identity check the hook makes.** It replayed
   without the library and collection, so a drain under a reconfigured
   collection wrote queued URLs into it unchecked: the split the identity
@@ -961,10 +958,11 @@ changed (`tests/test_drain_queue_script.py`).
 - **Some queued URLs were replayed as a different URL.** The queue holds
   canonical URLs, and dropping a fragment can leave a character that bare-text
   extraction trims: `https://host/a:#x` is queued as `https://host/a:`, and
-  the bare replay read it back as `https://host/a`, wrote that, and dequeued
-  the cited one. The replay message is now one that extracts to exactly the
+  the bare replay read it back as `https://host/a` and wrote that to Zotero on
+  every drain. The replay message is now one that extracts to exactly the
   queued URL (bare, then `<url>`, then `"url"`); a URL no such message gives
-  back stays queued for a person rather than being written as something else.
+  back is never written, stays queued as still failing, and counts an attempt
+  like any other failed retry.
 
 ## 0.66.0 — 2026-11-15
 

@@ -577,14 +577,6 @@ def test_a_url_that_reads_back_bare_is_replayed_bare() -> None:
     )
 
 
-@pytest.mark.parametrize("refused", [None, ""])
-def test_an_outcome_that_did_not_refuse_passes_through(refused) -> None:
-    outcome = cap.CaptureResult(refused=refused)
-    assert drain_queue.check_replayed(outcome) is outcome
-    with pytest.raises(drain_queue.ReplayRefused, match="stale"):
-        drain_queue.check_replayed(cap.CaptureResult(refused="stale root"))
-
-
 # --- the real command -------------------------------------------------------
 
 
