@@ -16,10 +16,11 @@ Every Zotero and HTTP call goes through `httpx.MockTransport`; nothing here can
 reach a network or a real library. The two health-checker tests run the real
 entry point in a subprocess, against a scratch state dir, with `clean_env`.
 
-Defects found by this audit are kept as `xfail(strict=True)` tests, each with
-its positive control placed BEFORE the defect assertion so the control runs
-(and must pass) on the current code. `raises=` names the exact failure, so an
-xfail cannot be satisfied by an unrelated error.
+Defects found by this audit are kept as `xfail(strict=True, raises=KnownDefect)`
+tests, each with its positive control placed BEFORE the defect assertion so the
+control runs (and must pass) on the current code. Only the defect assertion
+runs inside `known_defect()`, so an xfail cannot be satisfied by an unrelated
+error (test_xfail_discipline.py).
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from conftest import PLUGIN_ROOT, clean_env
+from conftest import PLUGIN_ROOT, KnownDefect, clean_env, known_defect
 from zotero_capture import health
 from zotero_capture.capture import CaptureFailure, CaptureResult, capture_message
 from zotero_capture.claims import claim_for, claims_for_url, format_claims, record_claim
@@ -577,7 +578,7 @@ def test_add_tags_patch_round_trips_unicode_tags_exactly():
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="ZoteroClient._try_add_tags rebuilds tags as {'tag': name}, dropping 'type', "
     "so every tag it rewrites becomes a manual (type 0) tag",
 )
@@ -595,7 +596,8 @@ def test_add_tags_keeps_the_type_of_the_tags_it_rewrites():
     assert sorted(t["tag"] for t in body["tags"]) == ["auto", "manual", "seen:2026-12-15"]
     assert version == "7"
     # The PATCH replaces the whole array, so a missing type is written as 0.
-    assert {"tag": "auto", "type": 1} in body["tags"]
+    with known_defect():
+        assert {"tag": "auto", "type": 1} in body["tags"]
 
 
 def test_content_hash_keeps_other_extra_lines_byte_for_byte():
@@ -670,7 +672,7 @@ def _capture_with_title(tmp_path: Path, name: str, url: str, title_json: bytes):
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="a CSL-JSON title with an unpaired surrogate (\\ud83d) passes fetch_title, "
     "then httpx cannot UTF-8-encode the POST: no request is sent, yet capture queues "
     "'interrupted after the POST was issued' and leaves the claim held",
@@ -691,7 +693,8 @@ def test_a_title_with_an_unpaired_surrogate_is_still_captured(tmp_path):
     result, posts, db = _capture_with_title(
         tmp_path, "bad", bad_url, b'{"title": "Caf\\u00e9 \\ud83d study"}'
     )
-    assert [p["url"] for p in posts] == [bad_url]
+    with known_defect():
+        assert [p["url"] for p in posts] == [bad_url]
     assert result.errors == []
     assert result.urls_new == 1
     assert retry_queue_entries(db) == []
