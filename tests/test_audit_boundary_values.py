@@ -11,11 +11,15 @@ Two kinds of test live here:
 * Pins, which pass today. Each one sits ON an edge (the cap, and one past it),
   so an off-by-one in either direction fails it, and each was seen failing
   against a copy of the source with that comparison flipped.
-* Reproductions of real bugs, marked `xfail(strict=True)`. Each states the bug
-  in its reason, runs its positive control BEFORE the failing assertion (so the
-  control is exercised on the broken code too), and was run with `--runxfail`
-  to confirm it fails for the stated reason and not another. When a bug is
-  fixed its test XPASSes, strict mode turns that red, and the marker comes off.
+* Reproductions of real bugs, marked `xfail(strict=True, raises=KnownDefect)`.
+  Each states the bug in its reason, runs its positive control BEFORE the
+  failing assertion (so the control is exercised on the broken code too), and
+  wraps only the statement that reproduces the bug in `known_defect()`, so a
+  positive control that breaks fails the run instead of reading as the bug.
+  When a bug is fixed its test XPASSes, strict mode turns that red, and the
+  marker comes off. The tests below with no marker were xfails when this file
+  was written (each seen failing for its reason) and lost the marker when
+  master or the PR merged beside it fixed the bug.
 """
 
 from __future__ import annotations
@@ -30,6 +34,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from conftest import KnownDefect, known_defect
 from zotero_capture import health_cli
 from zotero_capture.backfill import backfill
 from zotero_capture.claims import (
@@ -102,7 +107,7 @@ def _refused(call, *exc_types):
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="stable_similarity sizes the bottom-k window by the SMALLER sketch, so a "
     "128-value sketch against a 10-value subset of it scores 1.0 instead of 10/128",
 )
@@ -123,7 +128,10 @@ def test_similarity_does_not_jump_when_the_stored_sketch_reaches_sketch_size():
         10 / (SKETCH_SIZE - 1)
     )
     # The edge: one more stored value.
-    assert stable_similarity(_sketch(range(SKETCH_SIZE)), fresh) == pytest.approx(10 / SKETCH_SIZE)
+    with known_defect():
+        assert stable_similarity(_sketch(range(SKETCH_SIZE)), fresh) == pytest.approx(
+            10 / SKETCH_SIZE
+        )
 
 
 def test_sketch_of_keeps_exactly_sketch_size_smallest_values():
@@ -192,12 +200,6 @@ def test_hash_page_cap_is_inclusive_and_independent_of_chunking():
         assert zero.digest == hashlib.sha256(b"").hexdigest()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="hash_page accepts a negative max_bytes: it hashes chunk[:max_bytes] (all but "
-    "the last |max_bytes| bytes of the first chunk) and records covers_bytes=-1",
-)
 def test_hash_page_refuses_a_negative_cap():
     """`snapshot_pages.py --max-bytes -1` reaches this unvalidated.
 
@@ -274,7 +276,7 @@ def _snapshot_after_a_429(db: Path, sleep_s: float):
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="_HostPacer.wait returns before stamping the host when the interval is 0, so "
     "with sleep_s=0 the request right after a 429 goes out with no delay",
 )
@@ -292,12 +294,13 @@ def test_a_429_delays_the_next_request_when_the_base_interval_is_zero(tmp_path):
     # The edge: base interval zero. The penalty floor is 1.0 s.
     sleeps, fetched = _snapshot_after_a_429(_two_rows_one_host(tmp_path / "zero"), 0.0)
     assert fetched == ["https://host.org/a", "https://host.org/b"]
-    assert sleeps == [1.0], f"after a 429 the next request waited {sleeps}"
+    with known_defect():
+        assert sleeps == [1.0], f"after a 429 the next request waited {sleeps}"
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="a negative or NaN sleep_s disables 429 backoff: penalise floors the penalty "
     "at sleep_s itself, so max(0, -1) and max(0, nan) both leave it at 0",
 )
@@ -316,7 +319,8 @@ def test_a_429_is_never_ignored_whatever_the_base_interval(tmp_path, sleep_s):
         return
     sleeps, fetched = outcome
     assert fetched == ["https://host.org/a", "https://host.org/b"]
-    assert sum(sleeps) > 0, f"sleep_s={sleep_s}: a 429 was followed by sleeps={sleeps}"
+    with known_defect():
+        assert sum(sleeps) > 0, f"sleep_s={sleep_s}: a 429 was followed by sleeps={sleeps}"
 
 
 # --- prune / backfill: a sleep that cannot be slept, after the first write -----
@@ -359,13 +363,6 @@ _UNRESOLVED = [
 ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="prune and backfill call time.sleep(sleep_s) after each write, outside the "
-    "per-item try, so a negative or NaN sleep_s raises after the FIRST write and "
-    "abandons the rest of the pass",
-)
 @pytest.mark.parametrize("sleep_s", [-0.4, math.nan], ids=["negative", "nan"])
 @pytest.mark.parametrize(
     "run, items", [(_prune, _EXCLUDED), (_backfill, _UNRESOLVED)], ids=["prune", "backfill"]
@@ -421,12 +418,6 @@ def _paging_client(requests: list[httpx.Request], *, budget: int = 10) -> Zotero
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="iter_collection_items and query_by_tag never terminate for limit <= 0: "
-    "`len(page) < limit` is never true and `start += limit` never advances",
-)
 @pytest.mark.parametrize("limit", [0, -1])
 @pytest.mark.parametrize("method", ["iter_collection_items", "query_by_tag"])
 def test_paging_terminates_for_a_page_size_of_zero_or_less(method, limit):
@@ -449,12 +440,6 @@ def test_paging_terminates_for_a_page_size_of_zero_or_less(method, limit):
     assert got is None or got == ITEMS
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=UnboundLocalError,
-    reason="iter_collection_items(attempts=0) makes no request and then reads the unbound "
-    "`resp`, raising UnboundLocalError instead of a ZoteroError or ValueError",
-)
 def test_iter_collection_items_with_zero_attempts_raises_a_named_error():
     requests: list[httpx.Request] = []
     assert list(_paging_client(requests).iter_collection_items(attempts=1)) == ITEMS
@@ -462,12 +447,6 @@ def test_iter_collection_items_with_zero_attempts_raises_a_named_error():
         list(_paging_client([]).iter_collection_items(attempts=0))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="add_tags(attempts=0) skips its loop and raises AssertionError('unreachable') "
-    "instead of a ZoteroError or ValueError",
-)
 def test_add_tags_with_zero_attempts_raises_a_named_error():
     requests: list[httpx.Request] = []
     # Positive control: one attempt is a GET and a PATCH, and reports a write.
@@ -506,7 +485,7 @@ def test_retry_queue_limit_zero_is_empty_and_negative_is_refused(tmp_path):
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="health_ledger.open_incidents interpolates LIMIT itself, so limit=-1 is "
     "SQLite's 'no limit' and returns every incident instead of being refused",
 )
@@ -525,12 +504,13 @@ def test_open_incidents_refuses_a_negative_limit(tmp_path):
     assert [r["incident_id"] for r in open_incidents(ledger, limit=1)] == ["inc0"]
     assert open_incidents(ledger, limit=0) == []
     refused, got = _refused(lambda: open_incidents(ledger, limit=-1), ValueError)
-    assert refused, f"limit=-1 returned {len(got)} incidents"
+    with known_defect():
+        assert refused, f"limit=-1 returned {len(got)} incidents"
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="claims.search_claims binds LIMIT as a parameter with no check, so limit=-1 "
     "returns every match (show_claims.py --limit -1) instead of being refused",
 )
@@ -550,7 +530,8 @@ def test_search_claims_refuses_a_negative_limit(tmp_path):
     assert [r["claim"] for r in search_claims(db, "claim", limit=1)] == ["claim 2"]
     assert search_claims(db, "claim", limit=0) == []
     refused, got = _refused(lambda: search_claims(db, "claim", limit=-1), ValueError)
-    assert refused, f"limit=-1 returned {len(got)} claims"
+    with known_defect():
+        assert refused, f"limit=-1 returned {len(got)} claims"
 
 
 # --- drain: the attempt cap -----------------------------------------------------
@@ -580,7 +561,14 @@ def test_drain_replays_below_the_attempt_cap_and_abandons_at_it(tmp_path):
         errors: list = []
         urls_deferred: list = []
 
-    result = drain(db, replay=lambda entry: replayed.append(entry["url_canonical"]) or Clean())
+    def replay(entry):
+        # A clean capture leaves the item indexed; drain() reads the index,
+        # not the outcome, to call an entry recovered.
+        replayed.append(entry["url_canonical"])
+        insert_url(db, entry["url_canonical"], "KEYUNDER", date(2026, 1, 1))
+        return Clean()
+
+    result = drain(db, replay=replay)
     assert replayed == ["https://site.org/under"]
     assert result.recovered_urls == ["https://site.org/under"]
     assert result.abandoned_urls == ["https://site.org/at"]
@@ -605,13 +593,6 @@ def _health_env(monkeypatch, tmp_path: Path, window: str) -> Path:
     return state
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=(ValueError, OverflowError),
-    reason="health_cli._window clamps with max(hours, 0.0), which passes NaN and inf "
-    "through to timedelta(): ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS=nan/inf/1e300 crashes "
-    "a health check documented to exit 0 no matter what",
-)
 @pytest.mark.parametrize("window", ["nan", "inf", "1e300"])
 def test_health_check_survives_a_non_finite_window(monkeypatch, tmp_path, capsys, window):
     # Positive control: an unparseable value falls back to the 24 h default.
@@ -622,12 +603,6 @@ def test_health_check_survives_a_non_finite_window(monkeypatch, tmp_path, capsys
     assert health_cli.main([]) == 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="health._hours floors the window to whole hours, so a sub-hour window is "
-    "reported as 'in the last 0 hours'",
-)
 def test_a_sub_hour_window_is_not_reported_as_zero_hours():
     now = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
     line = json.dumps(
@@ -645,7 +620,7 @@ def test_a_sub_hour_window_is_not_reported_as_zero_hours():
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="canonicalize tests `if parts.port:`, so port 0 is falsy and dropped: "
     "https://site.org:0/page is stored as https://site.org/page, a different address",
 )
@@ -655,7 +630,8 @@ def test_canonicalize_keeps_port_zero():
     an address that resolves, dedups against a real row, and was never cited."""
     assert canonicalize("https://Site.org:8443/page/") == "https://site.org:8443/page"
     assert extract_urls("see https://site.org:0/page now") == ["https://site.org:0/page"]
-    assert canonicalize("https://site.org:0/page") == "https://site.org:0/page"
+    with known_defect():
+        assert canonicalize("https://site.org:0/page") == "https://site.org:0/page"
 
 
 def test_port_bounds_are_storable_up_to_65535():
@@ -666,13 +642,6 @@ def test_port_bounds_are_storable_up_to_65535():
     assert canonicalize("https://site.org:65536/x") == "https://site.org:65536/x"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="is_excluded compares hosts without dropping a trailing root dot, so "
-    "'localhost.', '127.0.0.1.', 'example.com.', '*.test.', '*.ts.net.' and the "
-    "infrastructure hosts all pass as citable sources",
-)
 @pytest.mark.parametrize(
     "url",
     [
@@ -711,17 +680,13 @@ def test_doi_registrant_digit_bounds(path, excluded):
     assert is_excluded("https://doi.org/" + path) is excluded
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="doi_of matches bioRxiv/medRxiv with host.endswith('biorxiv.org'), a substring "
-    "test, so notbiorxiv.org's path is sent to ghostcite as a bioRxiv DOI",
-)
 def test_doi_of_matches_preprint_hosts_on_a_label_boundary():
+    # Positive controls: the real hosts. The `v1` is the preprint's version,
+    # not part of its DOI, so it is not sent.
     path = "/content/10.1101/2020.01.01.123456v1"
-    assert doi_of("https://www.biorxiv.org" + path) == "10.1101/2020.01.01.123456v1"
-    assert doi_of("https://biorxiv.org" + path) == "10.1101/2020.01.01.123456v1"
-    assert doi_of("https://medrxiv.org" + path) == "10.1101/2020.01.01.123456v1"
+    assert doi_of("https://www.biorxiv.org" + path) == "10.1101/2020.01.01.123456"
+    assert doi_of("https://biorxiv.org" + path) == "10.1101/2020.01.01.123456"
+    assert doi_of("https://medrxiv.org" + path) == "10.1101/2020.01.01.123456"
     assert doi_of("https://notbiorxiv.org" + path) is None
 
 
