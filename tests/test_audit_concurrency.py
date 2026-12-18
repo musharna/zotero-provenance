@@ -15,10 +15,11 @@ one of two kinds:
   race carries a positive control: the same two steps in the order that does
   not race, which must succeed.
 
-A bug this audit found is a `strict=True` xfail with `raises=` naming the
-exception that proves it, so the test passes only while the bug is present and
-for the stated reason; fixing the bug turns it into an XPASS, which fails the
-suite until the marker is removed.
+A bug this audit found is a `strict=True, raises=KnownDefect` xfail. Only the
+assertion that reproduces the defect runs inside `known_defect()`, so a failing
+positive control fails the run instead of reading as the known bug, and fixing
+the bug turns the test into an XPASS, which fails the suite until the marker is
+removed.
 
 Nothing here talks to a real Zotero library or the network: every Zotero call
 is a fake, and the file-backed fake is shared only between processes spawned by
@@ -27,18 +28,20 @@ the test itself.
 
 from __future__ import annotations
 
+import inspect
 import json
 import multiprocessing
 import sqlite3
+import sys
 import threading
 from contextlib import closing
 from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
+from conftest import KnownDefect, known_defect
 
 import zotero_capture.capture as capture_mod
-import zotero_capture.claims as claims_mod
 import zotero_capture.sqlite_cache as cache_mod
 from zotero_capture.capture import _flush_pending, capture_message
 from zotero_capture.claims import CLAIMS_PER_URL, claims_for_url, record_claim
@@ -161,6 +164,13 @@ class _Rows:
 class _Window:
     """Runs another session's step right after one named statement executes.
 
+    The statement is named by the FUNCTION that issues it and the text it
+    starts with, and the window fires only on a statement that starts with that
+    text while that function is running. Text alone was not enough: the same
+    SELECT can appear in two functions (`SELECT COUNT(*) AS n FROM retry_queue`
+    is in both `enqueue_retry` and `retry_queue_depth`), and the first one
+    executed would have taken the window while `fired` still read True.
+
     The other step runs the way a second process would at that instant:
 
     * If the code under test holds no transaction there, nothing stops the
@@ -178,7 +188,8 @@ class _Window:
     starts, so no open SELECT holds a shared lock the test itself added.
     """
 
-    def __init__(self, trigger: str, action):
+    def __init__(self, function, trigger: str, action):
+        self.code = function.__code__
         self.trigger = trigger
         self.action = action
         self.fired = False
@@ -196,6 +207,14 @@ class _Window:
         self.blocked = True
         self._thread = threading.Thread(target=target)
         self._thread.start()
+
+    def _in_function(self) -> bool:
+        frame = sys._getframe(2)
+        while frame is not None:
+            if frame.f_code is self.code:
+                return True
+            frame = frame.f_back
+        return False
 
     def settle(self) -> None:
         """Wait for a blocked step to finish, and surface anything it raised."""
@@ -216,7 +235,11 @@ class _Window:
                 self._opened_window = False
 
             def execute(self, sql, params=()):
-                if not window.fired and window.trigger in sql:
+                if (
+                    not window.fired
+                    and sql.lstrip().startswith(window.trigger)
+                    and window._in_function()
+                ):
                     window.fired = True
                     self._opened_window = True
                     rows = self._conn.execute(sql, params).fetchall()
@@ -240,8 +263,15 @@ class _Window:
         return lambda db_path: Conn(real_connect(db_path))
 
 
-def open_window(monkeypatch, module, trigger: str, action) -> _Window:
-    window = _Window(trigger, action)
+def open_window(monkeypatch, module, function: str, trigger: str, action) -> _Window:
+    """Open a window on the statement in `module.function` that starts with
+    `trigger`. Refuses a trigger that is not exactly one statement start in
+    that function, so the window cannot silently land on a different one."""
+    target = getattr(module, function)
+    source = inspect.getsource(target)
+    starts = source.count(f'"{trigger}')
+    assert starts == 1, f"{trigger!r} starts {starts} statements in {function}, not 1"
+    window = _Window(target, trigger, action)
     monkeypatch.setattr(module, "_connect", window.wrap(cache_mod._connect))
     return window
 
@@ -401,6 +431,59 @@ def test_one_claim_seen_by_many_sessions_at_once_is_counted_once_each(tmp_path):
     assert [(r["claim"], r["times_seen"]) for r in rows] == [("The method is described here.", 8)]
 
 
+def _cap_worker(barrier, results, db_path: str) -> None:
+    barrier.wait()
+    try:
+        results.put(
+            record_claim(
+                Path(db_path),
+                url_canonical=URL,
+                claim=f"The reason {multiprocessing.current_process().name} gave.",
+                project="p",
+                context="c",
+                origin="assistant",
+                now="2026-08-22T12:00:00+00:00",
+            )
+        )
+    except BaseException as e:
+        results.put(f"{type(e).__name__}: {e}")
+
+
+def test_the_per_url_claim_cap_holds_against_racing_sessions(tmp_path):
+    """Eight sessions each add a new claim to a URL one short of the cap.
+
+    Exactly one may get in. This was a strict xfail on 4819b66, pinned on the
+    window between record_claim's COUNT and its INSERT (51 == 50). Master now
+    checks the cap inside the INSERT itself, so no window is left to pin and
+    the guard is real processes released together, in several rounds.
+    """
+    for round_ in range(4):
+        db = tmp_path / f"round{round_}.db"
+        init_db(db)
+        for i in range(CLAIMS_PER_URL - 1):
+            assert _record(db, f"Reason number {i}.")
+
+        outcomes = _run_together(_cap_worker, 8, str(db))
+
+        assert sorted(outcomes, key=str) == [False] * 7 + [True], outcomes
+        assert len(claims_for_url(db, URL)) == CLAIMS_PER_URL
+        # Positive control: a sighting of a claim already stored still counts.
+        assert _record(db, "Reason number 0.") is True
+        assert len(claims_for_url(db, URL)) == CLAIMS_PER_URL
+
+
+def _record(db: Path, text: str) -> bool:
+    return record_claim(
+        db,
+        url_canonical=URL,
+        claim=text,
+        project="p",
+        context="c",
+        origin="assistant",
+        now="2026-08-22T12:00:00+00:00",
+    )
+
+
 def _journal_worker(barrier, results, db_path: str) -> None:
     barrier.wait()
     try:
@@ -426,9 +509,15 @@ def test_concurrent_maintenance_runs_journal_whole_lines(tmp_path):
 
     assert not [o for o in op_ids if o.startswith("crash")], op_ids
     raw = (tmp_path / "index.db.operations.jsonl").read_text(encoding="utf-8").splitlines()
-    assert len(raw) == 6 * (2 + 2 * 25)
+    # Blank lines are not counted. Before each append the journal closes a
+    # torn final line with a newline; a writer that reads the end of the file
+    # while another process's append is still being copied in sees no newline
+    # yet and adds one, which leaves a blank line and loses nothing.
+    records = [line for line in raw if line]
+    assert len(records) == 6 * (2 + 2 * 25)
+    assert all(json.loads(line)["op_id"] in op_ids for line in records)
     events = read_events(db)
-    assert len(events) == len(raw), "a torn or interleaved line was skipped"
+    assert len(events) == len(records), "a torn or interleaved line was skipped"
     for op_id in op_ids:
         mine = [e for e in events if e["op_id"] == op_id]
         assert [e["event"] for e in mine].count("step") == 25
@@ -520,6 +609,7 @@ def test_two_sessions_queueing_one_url_at_once_both_succeed(tmp_db, monkeypatch)
     window = open_window(
         monkeypatch,
         cache_mod,
+        "enqueue_retry",
         "SELECT attempts FROM retry_queue",
         lambda: _enqueue(tmp_db, URL, project="other-session"),
     )
@@ -552,6 +642,7 @@ def test_a_racing_retry_enqueue_does_not_abort_the_rest_of_the_message(tmp_path,
     window = open_window(
         monkeypatch,
         cache_mod,
+        "enqueue_retry",
         "SELECT attempts FROM retry_queue",
         lambda: _enqueue(raced, URL, project="other-session"),
     )
@@ -576,13 +667,17 @@ def test_the_retry_queue_bound_holds_against_two_sessions(tmp_db, monkeypatch):
         )
     assert retry_queue_depth(tmp_db) == RETRY_QUEUE_MAX - 1
 
+    outcomes: list[bool] = []
     window = open_window(
         monkeypatch,
         cache_mod,
+        "enqueue_retry",
         "SELECT COUNT(*) AS n FROM retry_queue",
         lambda: outcomes.append(_enqueue(tmp_db, OTHER)),
     )
-    outcomes: list[bool] = []
+    # The same SELECT in retry_queue_depth must not take the window.
+    assert retry_queue_depth(tmp_db) == RETRY_QUEUE_MAX - 1
+    assert not window.fired, "retry_queue_depth took the window meant for enqueue_retry"
     outcomes.append(_enqueue(tmp_db, URL))
     assert window.fired
     # Positive control: the queue is full now, and a third URL is refused.
@@ -597,44 +692,7 @@ def test_the_retry_queue_bound_holds_against_two_sessions(tmp_db, monkeypatch):
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
-    reason="record_claim counts a URL's claims and inserts in separate statements, "
-    "so two sessions at CLAIMS_PER_URL-1 both get in and the per-URL cap is exceeded",
-)
-def test_the_per_url_claim_cap_holds_against_two_sessions(tmp_db, monkeypatch):
-    init_db(tmp_db)
-
-    def claim(text: str) -> bool:
-        return record_claim(
-            tmp_db,
-            url_canonical=URL,
-            claim=text,
-            project="p",
-            context="c",
-            origin="assistant",
-            now="2026-08-22T12:00:00+00:00",
-        )
-
-    for i in range(CLAIMS_PER_URL - 1):
-        assert claim(f"Reason number {i}.")
-    outcomes: list[bool] = []
-    window = open_window(
-        monkeypatch,
-        claims_mod,
-        "SELECT COUNT(*) FROM claim_link WHERE url_canonical",
-        lambda: outcomes.append(claim("Another session's reason.")),
-    )
-    outcomes.append(claim("This session's reason."))
-    assert window.fired
-    # Positive control: at the cap, a further new claim is refused.
-    assert claim("One reason too many.") is False
-    assert len(claims_for_url(tmp_db, URL)) == CLAIMS_PER_URL
-    assert sorted(outcomes) == [False, True]
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="a ZoteroError from the POST is queued twice, once by capture.py:450 "
     "and again by capture.py:551, so one failure spends two of RETRY_MAX_ATTEMPTS",
 )
@@ -651,12 +709,13 @@ def test_one_failed_post_counts_one_retry_attempt(tmp_db):
     assert [(e.url, e.code) for e in result.errors] == [(URL, "zotero_error")]
     assert len(zotero.posts) == 1
     attempts = {e["url_canonical"]: e["attempts"] for e in retry_queue_entries(tmp_db)}
-    assert attempts == {OTHER: 1, URL: 1}
+    with known_defect():
+        assert attempts == {OTHER: 1, URL: 1}
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="capture.py:491-500 reads the claim then queues its tags; if the claim "
     "holder completes and flushes in between, the deferred session's tags are "
     "stranded in pending_tags and nothing applies or retries them",
@@ -699,15 +758,16 @@ def test_a_deferred_sighting_is_not_stranded_when_the_winner_finishes_first(tmp_
     assert result.urls_deferred == [URL]
     applied = zotero.tags_on(winner_key) == loser_tags
     owed = [e["url_canonical"] for e in retry_queue_entries(db)] == [URL]
-    assert applied or owed, (
-        f"the sighting was neither applied nor queued for retry; "
-        f"stranded in pending_tags: {peek_pending_tags(db, URL)}"
-    )
+    with known_defect():
+        assert applied or owed, (
+            f"the sighting was neither applied nor queued for retry; "
+            f"stranded in pending_tags: {peek_pending_tags(db, URL)}"
+        )
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="capture.py:460 set_zotero_key runs outside the try that queues an "
     "issued POST, so a worker deadline landing there (e.g. while it waits on a "
     "concurrent session's write lock) leaves an item behind a claim nothing revisits",
@@ -734,4 +794,5 @@ def test_a_deadline_after_the_post_returns_still_queues_the_url(tmp_path, monkey
     row = lookup_url(after, URL)
     assert zotero.posts == [row["pending_key"]] and zotero.posts[0] in zotero.items
     assert row["zotero_key"] == "", "the claim is left holding a created item"
-    assert [e["url_canonical"] for e in retry_queue_entries(after)] == [URL]
+    with known_defect():
+        assert [e["url_canonical"] for e in retry_queue_entries(after)] == [URL]
