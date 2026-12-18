@@ -329,8 +329,13 @@ def test_is_unsafe_address_holds_at_both_ends_of_each_range(net: str, unsafe: bo
 
 
 def test_an_ipv4_mapped_address_is_judged_by_its_ipv4_half():
-    assert is_unsafe_address(ipaddress.IPv6Address("::ffff:10.0.0.1")) is True
+    """Seen failing on CPython 3.11.9 (CI's macOS 3.11), where `::ffff:0:0/96`
+    sits inside the reserved `::/8` and every mapped address read as unsafe;
+    3.11.10 and later answer from the IPv4 half. The verdict must not depend on
+    which interpreter ran it."""
     assert is_unsafe_address(ipaddress.IPv6Address("::ffff:8.8.8.8")) is False
+    for v4 in ["10.0.0.1", "127.0.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0"]:
+        assert is_unsafe_address(ipaddress.IPv6Address(f"::ffff:{v4}")) is True, v4
 
 
 @pytest.mark.parametrize(
@@ -384,7 +389,9 @@ def test_site_of_ignores_userinfo_port_scheme_case_and_root_dot(host: str):
         f"HTTPS://{host.upper()}/x",
     ]:
         assert site_of(variant) == expected, variant
-    if not host.startswith("["):
+    # The root dot is dropped with the empty label it ends, for a name of two or
+    # more labels; a one-label host is returned as written.
+    if not host.startswith("[") and "." in host:
         assert site_of(f"https://{host}./x") == expected
 
 

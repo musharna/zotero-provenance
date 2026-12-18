@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 import ipaddress
 import re
 import socket
@@ -11,6 +10,7 @@ import idna
 from bs4 import BeautifulSoup
 from linkify_it import LinkifyIt
 from markdown_it import MarkdownIt
+from markdown_it.common.utils import replaceEntityPattern
 from urllib.parse import SplitResult, unquote, unquote_plus, urlsplit, urlunsplit
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
@@ -360,12 +360,9 @@ def extract_urls(text: str) -> list[str]:
                 # An anchor RENDERS as a hyperlink, so it cites a source; it is
                 # not a literal the way a code span is. Only the href is taken —
                 # the tag's other attributes are markup, not citations.
-                for double, single in _HTML_HREF_RE.findall(child.content):
-                    # An attribute value's character references are decoded by
-                    # every browser, exactly as CommonMark decodes a link
-                    # destination's: "&amp;" in an href is "&", and kept literal
-                    # it names a query field "amp;b" that nobody cited.
-                    href = html.unescape(double or single)
+                for anchor in _HTML_HREF_RE.finditer(child.content):
+                    quoted = anchor.group(1) if anchor.group(1) is not None else anchor.group(2)
+                    href = _decode_references(quoted)
                     if href.lower().startswith(("http://", "https://")):
                         if _destination_is_citable(href):
                             emit(href)
@@ -377,6 +374,25 @@ def extract_urls(text: str) -> list[str]:
                 for url in bare_urls(child.content):
                     emit(url)
     return seen
+
+
+# A character reference WITH its ";", the only form markdown-it decodes in a
+# link destination.
+_REFERENCE_RE = re.compile(r"&([A-Za-z#][A-Za-z0-9]{1,31});")
+
+
+def _decode_references(value: str) -> str:
+    """An anchor's href with its character references decoded, as markdown-it would.
+
+    Kept literal, "&amp;" names a query field "amp;b" that nobody cited, and the
+    same source written as an anchor and as a markdown link becomes two rows. So
+    the value is decoded -- but by the rule markdown-it applies to a link
+    destination, which needs the ";". `html.unescape` was used first and also
+    decodes a legacy reference without one, so "&region=us" became "®ion=us":
+    a corruption of exactly the field it was decoding. The same rule is what
+    `claims` mirrors when it looks for a URL as written.
+    """
+    return _REFERENCE_RE.sub(lambda m: replaceEntityPattern(m.group(0), m.group(1)), value)
 
 
 def _ipv6_stand_in(length: int) -> str:
@@ -782,6 +798,13 @@ def is_unsafe_address(ip: IPAddress) -> bool:
     Deliberately broader than "private": link-local carries the cloud metadata
     endpoint, and reserved/unspecified ranges have no business being a source.
     """
+    # An IPv4-mapped address IS its IPv4 half, so it is judged as that alone.
+    # Asked of the IPv6 form, the answer depended on the interpreter: before
+    # CPython 3.11.10 `::ffff:0:0/96` sat inside the reserved `::/8`, so
+    # `::ffff:8.8.8.8` was unsafe on one Python and a source on the next.
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        return is_unsafe_address(mapped)
     if (
         ip.is_loopback
         or ip.is_link_local
@@ -790,9 +813,6 @@ def is_unsafe_address(ip: IPAddress) -> bool:
         or ip.is_multicast
         or ip.is_unspecified
     ):
-        return True
-    mapped = getattr(ip, "ipv4_mapped", None)
-    if mapped is not None and is_unsafe_address(mapped):
         return True
     return any(ip in net for net in PRIVATE_RANGES)
 
@@ -817,6 +837,29 @@ _HEAD_TOKEN = re.compile(rb"<!--|<(script|style|template)(?=[\s/>])|<base(?=[\s/
 _RAW_TEXT_END = {
     name: re.compile(rb"</" + name + rb"\s*>", re.I) for name in (b"script", b"style", b"template")
 }
+# Inside a tag, the next thing that matters: its closing ">", or a quoted value
+# (which may itself hold a ">").
+_TAG_STOP = re.compile(rb""">|=\s*(["'])""")
+
+
+def _tag_end(head: bytes, start: int) -> int:
+    """Index of the ">" closing the tag that runs from `start`, or -1 if it never closes.
+
+    A quoted attribute value may hold a literal ">", so a plain search for the
+    first one cut `<base href="https://x/?a=1>2">` short and lost its href.
+    Each quoted value is stepped over whole; the scan only moves forward.
+    """
+    pos = start
+    while (stop := _TAG_STOP.search(head, pos)) is not None:
+        if stop.group(1) is None:
+            return stop.start()
+        close = head.find(stop.group(1), stop.end())
+        if close < 0:
+            return -1
+        pos = close + 1
+    return -1
+
+
 _BASE_HREF_ATTR = re.compile(rb"""\shref\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.I)
 
 
@@ -843,6 +886,11 @@ def site_of(url: str) -> str:
     if parts is None:
         return ""
     host = parts.hostname or ""
+    # An address is not a name: its last two "labels" are its last two octets,
+    # which made 192.168.5.1 and 10.3.5.1 -- or the same two written as
+    # IPv4-mapped IPv6 -- one site "5.1". An IP literal is its own site.
+    if parse_ip_literal(host) is not None:
+        return host
     labels = [x for x in host.split(".") if x]
     return ".".join(labels[-2:]) if len(labels) >= 2 else host
 
@@ -866,7 +914,7 @@ def declared_base(head: bytes) -> str:
                 return ""  # so does an unterminated script, style or template
             pos = close.end()
         else:
-            end = head.find(b">", token.end())
+            end = _tag_end(head, token.end())
             if end < 0:
                 return ""  # a tag cut off by the end of the input is no element
             # HTML takes the first base element that HAS an href; a target-only

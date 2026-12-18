@@ -315,3 +315,66 @@ def test_an_unterminated_comment_hides_everything_after_it():
     """HTML reads to the end of the input as comment, so nothing after it is a base."""
     assert declared_base(b'<!-- <base href="https://other.example.net/">') == ""
     assert declared_base(b'<script>x = 1; <base href="https://other.example.net/">') == ""
+
+
+# --- PR #77 review and CI round ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["a=1&region=us", "a=1&copy=2", "a=1&not=3", "a=1&para=4&sect=5"],
+    ids=["region", "copy", "not", "para-sect"],
+)
+def test_an_anchor_href_keeps_a_field_that_spells_a_legacy_entity(query: str):
+    """The first fix decoded the href with `html.unescape`, which also decodes a
+    LEGACY reference with no ";": "&region=us" became "®ion=us", a field nobody
+    cited. A reference is decoded only with its ";", as markdown-it decodes a
+    link destination, so the anchor and the markdown link stay one row."""
+    url = f"https://fixturehost.org/?{query}"
+    assert extract_urls(f'<a href="{url}">x</a>') == [url]
+    assert extract_urls(f"[x]({url})") == [url]
+    # Positive control: a terminated reference is still decoded.
+    assert extract_urls('<a href="https://fixturehost.org/?a=1&amp;b=2">x</a>') == [
+        "https://fixturehost.org/?a=1&b=2"
+    ]
+
+
+def test_an_anchor_with_an_empty_href_cites_nothing_and_raises_nothing():
+    """Reported in review as a TypeError (`"" or None`). Not reproducible:
+    `re.findall` gives "" for a group that did not take part, never None. Kept
+    as a guard, with the decoder now choosing the participating group by
+    position rather than by truthiness."""
+    assert extract_urls("<a href=\"\">x</a> <a href=''>y</a>") == []
+    # Positive control: the next anchor in the same message is still read.
+    assert extract_urls('<a href="">x</a> <a href="https://fixturehost.org/z">z</a>') == [
+        "https://fixturehost.org/z"
+    ]
+
+
+@pytest.mark.parametrize(
+    "mine, theirs",
+    [
+        ("https://192.168.5.1/x", "https://10.3.5.1/"),
+        ("https://[::ffff:192.168.5.1]/x", "https://[::ffff:10.3.5.1]/"),
+    ],
+    ids=["ipv4", "ipv4-mapped-ipv6"],
+)
+def test_two_ip_addresses_are_two_sites(mine: str, theirs: str):
+    """The last-two-labels rule cut a dotted address to its last two octets,
+    so both of these were the site "5.1" and the foreign base was missed."""
+    assert site_of(mine) != site_of(theirs)
+    assert document_disowns(f'<base href="{theirs}">'.encode(), mine) == theirs
+    # Positive control: the same address is the same site.
+    assert document_disowns(f'<base href="{mine}">'.encode(), mine) == ""
+
+
+def test_a_quoted_gt_does_not_end_the_base_tag():
+    """The tag's end was found with a plain search for ">", so a quoted ">"
+    cut the attribute window short and the href was not read at all."""
+    head = b'<base href="https://other.example.net/?a=1>2">'
+    assert declared_base(head) == "https://other.example.net/?a=1>2"
+    # Positive controls: a ">" in another attribute, and an unterminated quote.
+    assert declared_base(b'<base title="a>b" href="https://other.example.net/">') == (
+        "https://other.example.net/"
+    )
+    assert declared_base(b'<base href="https://other.example.net/') == ""

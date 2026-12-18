@@ -363,7 +363,7 @@ All five reproduced on 0.66.0 before anything was changed.
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
 
-### Seven wrong answers from `url_processing`, each reproduced first
+### Wrong answers from `url_processing`, each reproduced first
 
 A correctness review of one module. Every case below returned the wrong answer
 on the code before this change, in a test that now holds it.
@@ -390,16 +390,22 @@ on the code before this change, in a test that now holds it.
   for the href, an apostrophe ended a double-quoted value (the
   `People's_Republic_of_China` → `People` truncation, back again through a
   second door), and `&amp;` was stored literally instead of decoded, so the same
-  link written as an anchor and as markdown were two different rows.
-- **A page fetched with userinfo in its URL disowned its own `<base>`.**
-  `site_of` split the netloc at `:`, so `user:pw@example.org` was the site
-  `user`, and the title fetcher and hasher refused a page that was served
-  perfectly well. It reads the host now; every IPv6 host is no longer the one
-  site `[2606`.
+  link written as an anchor and as markdown were two different rows. References
+  are decoded by markdown-it's rule, which needs the `;`: `&region=us` in an
+  href is a query field, not `®ion=us`.
+- **`site_of` cut an IP address down to its last two octets,** so
+  `192.168.5.1` and `10.3.5.1` (or `[::ffff:192.168.5.1]` and
+  `[::ffff:10.3.5.1]`) were one site, and a `<base>` naming the other address
+  was not reported. An IP literal is now its own site.
+- **An IPv4-mapped IPv6 address was judged differently by Python version.**
+  Before CPython 3.11.10 every `::ffff:a.b.c.d` counted as private, so
+  `::ffff:8.8.8.8` was excluded on one interpreter and kept on another. It is
+  now judged by its IPv4 half on every version.
 - **A `<base>` inside a comment, a script, a stylesheet or a `<template>` (or a
   `<basefont>`) was read as the document's own,** with the same false refusal.
   The scan now steps over those, and it is linear on a hostile head: the old
-  pattern took 3.5 s on 64 KB of unclosed `<base` tags.
+  pattern took 3.5 s on 64 KB of unclosed `<base` tags. A `>` inside a quoted
+  attribute value no longer ends the tag.
 - **`…/A.)` was trimmed to `…/A.`**: sentence punctuation and the paren rule ran
   once each, so whichever ran second left the other's character behind.
 
