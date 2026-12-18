@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import PLUGIN_ROOT, clean_env
+from conftest import PLUGIN_ROOT, KnownDefect, clean_env, known_defect
 
 from zotero_capture import __version__, health_cli, registry, staleness
 from zotero_capture.config import ConfigError, load_config
@@ -164,6 +164,7 @@ def test_check_deps_passes_a_complete_interpreter_and_names_a_missing_package(
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="hooks/lib.sh zp_check_deps omits defusedxml, which title_fetcher imports at module scope",
 )
 def test_check_deps_names_a_missing_defusedxml(tmp_path: Path) -> None:
@@ -187,12 +188,14 @@ def test_check_deps_names_a_missing_defusedxml(tmp_path: Path) -> None:
 
     log = tmp_path / "capture.log"
     refused = _check_deps(sys.executable, log, env)
-    assert refused.returncode == 1
+    with known_defect():
+        assert refused.returncode == 1
     assert json.loads(log.read_text().splitlines()[0])["missing"] == "defusedxml"
 
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="hooks/lib.sh zp_check_deps returns 0 for an interpreter that does not exist",
 )
 def test_check_deps_refuses_an_interpreter_that_does_not_exist(tmp_path: Path) -> None:
@@ -204,7 +207,8 @@ def test_check_deps_refuses_an_interpreter_that_does_not_exist(tmp_path: Path) -
     absent = str(tmp_path / "no-such-python")
     log = tmp_path / "capture.log"
     refused = _check_deps(absent, log, _env(tmp_path))
-    assert refused.returncode == 1
+    with known_defect():
+        assert refused.returncode == 1
     record = json.loads(log.read_text().splitlines()[0])
     assert record["event"] in REFUSAL_EVENTS
     assert record["python"] == absent
@@ -217,6 +221,7 @@ def test_check_deps_refuses_an_interpreter_that_does_not_exist(tmp_path: Path) -
 @requires_jq
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="capture-stop.sh with defusedxml absent writes a raw ImportError traceback, "
     "not a missing-dependencies record",
 )
@@ -243,13 +248,15 @@ def test_stop_hook_records_a_missing_defusedxml_rather_than_a_traceback(
     proc = _run_stop_hook(env, text)
     assert proc.returncode == 0
     log = Path(env["ZOTERO_CAPTURE_STATE_DIR"]) / "capture.log"
-    assert "Traceback" not in log.read_text()
+    with known_defect():
+        assert "Traceback" not in log.read_text()
     assert [r.get("missing") for r in _log_records(log)] == ["defusedxml"]
 
 
 @requires_jq
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="capture-stop.sh with an absent interpreter logs only an undated plaintext "
     "`timeout: failed to run command` line",
 )
@@ -272,7 +279,8 @@ def test_stop_hook_with_no_interpreter_leaves_a_dated_record(tmp_path: Path) -> 
     log = Path(env["ZOTERO_CAPTURE_STATE_DIR"]) / "capture.log"
     lines = log.read_text().splitlines()
     assert lines, "the hook left no trace at all"
-    records = [json.loads(line) for line in lines]  # every line one health can read
+    with known_defect(json.JSONDecodeError):
+        records = [json.loads(line) for line in lines]  # every line one health can read
     assert all(r["ts"] for r in records)
     assert records[0]["event"] in REFUSAL_EVENTS
     assert records[0]["python"] == absent
@@ -390,6 +398,7 @@ def test_verify_dois_without_ghostcite_exits_two_with_a_sentence(tmp_path: Path)
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="verify_dois.py on an install with no url_index.db raises sqlite3.OperationalError "
     "instead of reporting zero rows",
 )
@@ -417,7 +426,8 @@ def test_verify_dois_dry_run_before_any_capture_reports_zero_rows(tmp_path: Path
         text=True,
         timeout=60,
     )
-    assert "Traceback" not in proc.stderr
+    with known_defect():
+        assert "Traceback" not in proc.stderr
     assert (proc.returncode, proc.stdout) == (0, "library rows : 0\nDOIs found   : 0\n")
 
 
