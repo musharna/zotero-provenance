@@ -371,7 +371,7 @@ def _xfail_traceback(name: str, argv: list[str]):
     "script, argv",
     [
         pytest.param("source_delta.py", ["general"], id="source_delta.py"),
-        _xfail_traceback("show_claims.py", []),
+        pytest.param("show_claims.py", [], id="show_claims.py"),
         _xfail_traceback("verify_dois.py", ["--dry-run"]),
         _xfail_traceback("drain_queue.py", ["--dry-run"]),
         _xfail_traceback("verify_index.py", []),
@@ -383,7 +383,7 @@ def _xfail_traceback(name: str, argv: list[str]):
     ],
 )
 def test_missing_config_is_a_message_and_exit_one(tmp_path, script, argv):
-    """Real processes. source_delta.py and `--triage` already do this."""
+    """Real processes. source_delta.py, show_claims.py and `--triage` already do this."""
     path = str(SCRIPTS / script)
     # Positive control: --help works without any configuration.
     helped = _run([path, "--help"], tmp_path, creds=False)
