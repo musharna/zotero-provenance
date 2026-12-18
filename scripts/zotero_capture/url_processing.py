@@ -7,6 +7,7 @@ import re
 import socket
 
 import idna
+import linkify_it.main
 from bs4 import BeautifulSoup
 from linkify_it import LinkifyIt
 from markdown_it import MarkdownIt
@@ -93,6 +94,12 @@ _LINKIFY = LinkifyIt()
 # Only real schemes. Fuzzy matching would linkify "example.com" and bare emails,
 # which are not citations and would flood the collection.
 _LINKIFY.set({"fuzzy_link": False, "fuzzy_email": False, "fuzzy_ip": False})
+# linkify-it-py 2.2.2 stops a scheme match this many characters after the colon
+# (a bound on its regex window, after upstream linkify-it v6); 2.2.0, the locked
+# version, has no cap. `pip install -e .` resolves whichever is newest, so both
+# are live. See `_ran_into_linkify_cap`.
+_LINKIFY_CAP: int | None = getattr(linkify_it.main, "MAX_LENGTH", None)
+_WHITESPACE_RE = re.compile(r"\s")
 
 # A closer is evidence that the URL ended only when its OPENER sits immediately
 # in front of the match. An unmatched quote or bracket proves nothing, which is
@@ -442,6 +449,11 @@ def bare_urls(text: str) -> list[str]:
         raw = scan[match.index : match.last_index]
         if not raw.lower().startswith(("http://", "https://")):
             continue
+        # A match linkify stopped at its length cap is a prefix of the address,
+        # for the same reason as the two rules below: storing it records a
+        # shorter URL that may resolve and that nobody cited.
+        if _ran_into_linkify_cap(scan, match.index, match.last_index):
+            continue
         # A brace touching the boundary means linkify stopped INSIDE a template,
         # so the match is a prefix of a literal rather than an address. Keeping
         # it would store "https://example.org/path" out of "…/path}suffix" — a
@@ -470,6 +482,26 @@ def bare_urls(text: str) -> list[str]:
         if is_storable_url(url):
             found.append(url)
     return found
+
+
+def _ran_into_linkify_cap(scan: str, start: int, end: int) -> bool:
+    """True when linkify may have stopped this match at its cap, not where the URL ends.
+
+    With a cap, linkify matches only the `_LINKIFY_CAP` characters after the
+    scheme's colon, so a longer URL comes back as its first ~10,000 characters
+    (fewer when the cut falls in trailing punctuation it then drops). Its real
+    extent is unknown, so it is not cited at all. A match whose window reaches
+    the end of the text saw everything; otherwise one that ended on its own is
+    followed by whitespace before the window closes. The test errs towards
+    refusing: a URL followed by a cap's worth of text with no whitespace in it
+    is refused too, which stores nothing rather than a guess.
+    """
+    if _LINKIFY_CAP is None:
+        return False
+    window_end = scan.index(":", start) + 1 + _LINKIFY_CAP
+    if window_end >= len(scan):
+        return False
+    return _WHITESPACE_RE.search(scan, end, window_end + 1) is None
 
 
 def strip_illegal_tail(url: str) -> str:

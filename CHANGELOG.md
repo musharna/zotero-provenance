@@ -99,6 +99,16 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### A URL longer than linkify's match cap was cited as its first 10,000 characters
+
+linkify-it-py 2.2.2 stops matching a URL 10,000 characters after its scheme. The
+lock pins 2.2.0, which has no cap, but `pip install -e .` resolves 2.2.2, and
+there a 100 KB URL was extracted, and would have been stored, as a prefix of
+itself: a shorter address that nobody cited. Found by the CI run of #121's
+boundary audit, reproduced with CI's own install. A match that runs into the
+cap is now not cited at all, as a match cut by `{` or `(` already is; with
+2.2.0 nothing changes.
+
 ### `/source-delta` could re-capture its own report, or print none at all
 
 All four reproduced on 0.66.0 before anything was changed.

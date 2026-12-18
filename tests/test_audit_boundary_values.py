@@ -32,10 +32,11 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
+import linkify_it.main
 import pytest
 
 from conftest import KnownDefect, known_defect
-from zotero_capture import health_cli
+from zotero_capture import health_cli, url_processing
 from zotero_capture.backfill import backfill
 from zotero_capture.claims import (
     CLAIM_MAX_CHARS,
@@ -694,15 +695,62 @@ def test_doi_of_matches_preprint_hosts_on_a_label_boundary():
 
 
 def test_extraction_of_empty_and_very_long_input():
-    """Pin: empty text cites nothing; a 100 KB URL and a 1 MB message come back whole."""
+    """Pin: empty text cites nothing; a long URL comes back whole, and one longer
+    than the installed linkify will match comes back whole or not at all.
+
+    linkify-it-py 2.2.2 stops a match 10,000 characters after the scheme
+    (`linkify_it.main.MAX_LENGTH`); 2.2.0, the locked version, has no cap. CI's
+    `pip install -e .[dev]` resolves the newer one, where this pin found the
+    100 KB URL stored as its first 10,006 characters."""
     assert extract_urls("") == []
     assert extract_urls(" \n\t") == []
     assert canonicalize("") == ""
     assert is_storable_url("") is False
     assert is_excluded("") is True
+    # Positive control: under any cap, a 9 KB URL is cited whole.
+    under = "https://site.org/" + "a" * 9_000
+    assert extract_urls(f"See {under} here.") == [under]
     long_url = "https://site.org/" + "a" * 100_000
-    assert extract_urls(f"See {long_url} here.") == [long_url]
-    assert extract_urls("word " * 200_000 + long_url) == [long_url]
+    whole_or_nothing = [] if getattr(linkify_it.main, "MAX_LENGTH", None) else [long_url]
+    assert extract_urls(f"See {long_url} here.") == whole_or_nothing
+    assert extract_urls("word " * 200_000 + long_url) == whole_or_nothing
+
+
+class _CappedLinkify:
+    """The installed linkify, with linkify-it-py 2.2.2's match cap imposed.
+
+    2.2.2 bounds each scheme match to `cap` characters after the colon, so on
+    the locked 2.2.0 this is the only way to put the cap in front of
+    `bare_urls`. The real cap is exercised by CI's unlocked install."""
+
+    def __init__(self, real, cap: int) -> None:
+        self._real, self._cap = real, cap
+
+    def match(self, text: str):
+        found = self._real.match(text) or []
+        for m in found:
+            m.last_index = min(m.last_index, text.index(":", m.index) + 1 + self._cap)
+        return found
+
+
+def test_a_url_cut_by_linkifys_cap_is_not_stored_as_its_prefix(monkeypatch):
+    """A prefix of an address is not the address: `.../aaaa` cut at the cap
+    resolves somewhere nobody cited, the harm the module's `{` and `(` rules
+    already refuse. Where the match ran into the cap, its extent is unknown."""
+    cap = 40
+    monkeypatch.setattr(url_processing, "_LINKIFY", _CappedLinkify(url_processing._LINKIFY, cap))
+    monkeypatch.setattr(url_processing, "_LINKIFY_CAP", cap, raising=False)
+    short = "https://site.org/" + "b" * 10  # ends well inside the window
+    exact = "https://site.org/" + "c" * (cap - len("//site.org/"))  # fills it, then a space
+    long = "https://site.org/" + "a" * 200
+    # Positive controls: URLs linkify saw to their end are cited whole, the one
+    # that ends exactly at the cap included, and so is a long URL at the very
+    # end of the text, which linkify's window reaches.
+    assert extract_urls(f"See {short} and {exact} now.") == [short, exact]
+    assert extract_urls(f"See {short}") == [short]
+    assert extract_urls(exact) == [exact]
+    # The edge: the run of URL text goes on past the window.
+    assert extract_urls(f"See {long} here, and {short}.") == [short]
 
 
 def test_claim_length_cap_is_inclusive():
