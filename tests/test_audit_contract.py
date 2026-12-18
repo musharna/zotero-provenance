@@ -539,12 +539,6 @@ def test_a_failed_replay_keeps_its_entry_and_an_exhausted_one_is_abandoned(tmp_p
     assert retry_queue_depth(db) == 2  # a dry run removes nothing
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="capture_message enqueues a failed, issued POST twice (inner BaseException "
-    "handler and outer ZoteroError handler), so one failure counts as two attempts",
-)
 def test_one_failed_write_counts_one_retry_attempt(tmp_path):
     db = tmp_path / "i.db"
     init_db(db)
@@ -569,8 +563,7 @@ def test_one_failed_write_counts_one_retry_attempt(tmp_path):
     # Positive control: a failed re-tag is one failure and one attempt.
     assert attempts[recurring] == 1
     # Defect: a failed POST is also one failure.
-    with known_defect():
-        assert attempts[CITED] == 1
+    assert attempts[CITED] == 1
 
 
 def test_format_drain_report_lists_each_url_under_its_outcome():

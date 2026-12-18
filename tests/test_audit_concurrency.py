@@ -690,12 +690,6 @@ def test_the_retry_queue_bound_holds_against_two_sessions(tmp_db, monkeypatch):
 # --- pinned interleavings: bugs still open ----------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="a ZoteroError from the POST is queued twice, once by capture.py:450 "
-    "and again by capture.py:551, so one failure spends two of RETRY_MAX_ATTEMPTS",
-)
 def test_one_failed_post_counts_one_retry_attempt(tmp_db):
     init_db(tmp_db)
     # Positive control: one failed re-tag of an existing item is one attempt.
@@ -709,8 +703,7 @@ def test_one_failed_post_counts_one_retry_attempt(tmp_db):
     assert [(e.url, e.code) for e in result.errors] == [(URL, "zotero_error")]
     assert len(zotero.posts) == 1
     attempts = {e["url_canonical"]: e["attempts"] for e in retry_queue_entries(tmp_db)}
-    with known_defect():
-        assert attempts == {OTHER: 1, URL: 1}
+    assert attempts == {OTHER: 1, URL: 1}
 
 
 @pytest.mark.xfail(

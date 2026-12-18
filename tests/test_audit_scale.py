@@ -710,44 +710,37 @@ def test_identifier_resolvers_read_no_more_than_the_page_path_does(case):
         assert huge_api.served <= ceiling, f"pulled {huge_api.served} bytes > {ceiling}"
 
 
-class _OpenerWork:
-    """Wraps the title stop-condition pattern and counts the work it is asked for.
+class _ScanWork:
+    """Counts the bytes the title stop condition's searches may visit.
 
-    `re` exposes no step counter, so the count is a LOWER BOUND derived from the
-    pattern's own shape, `<title[^>]*>.*?</title>` with DOTALL. A backtracking
-    engine that finds no match must, for every `<title` opener in the buffer,
-    let the lazy `.*?` walk forward to the end of the buffer looking for a closer
-    -- so a call costs at least the sum, over openers, of the bytes after each.
-    Plus one pass over the buffer for the scan itself. The real search still
-    runs; only the bookkeeping is added.
+    The stop condition was one regex, `<title[^>]*>.*?</title>`, searched over
+    the whole buffer after every chunk: quadratic in unclosed `<title` openers.
+    Since #78 it is `_TitleArrival`, which searches for the literal opener and
+    closer and resumes where the last chunk left off. A literal search visits
+    at most the bytes from where it starts to the end of the buffer, so that is
+    what each call adds: an UPPER BOUND, so a small total proves linear work.
+    Rescanning from byte 0 after every chunk adds the whole buffer each time.
+    The real search still runs; only the bookkeeping is added.
     """
 
-    def __init__(self, real) -> None:
-        self.real = real
+    def __init__(self) -> None:
         self.work = 0
 
-    def search(self, buffer, *args):
-        found = self.real.search(buffer, *args)
-        data = bytes(buffer).lower()
-        limit = found.start() if found else len(data)
-        pos = data.find(b"<title")
-        while 0 <= pos < limit:
-            self.work += len(data) - pos
-            pos = data.find(b"<title", pos + 1)
-        self.work += len(data)
-        return found
+    def wrap(self, real):
+        counter = self
+
+        class _Counted:
+            def search(self, buffer, pos=0):
+                counter.work += len(buffer) - pos
+                return real.search(buffer, pos)
+
+        return _Counted()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="the title stop condition rb'<title[^>]*>.*?</title>' is quadratic in unclosed "
-    "<title> openers, and one search runs past the 1 s budget, which is checked only "
-    "between chunks",
-)
 def test_the_title_stop_condition_is_linear_in_the_bytes_received(monkeypatch):
-    counter = _OpenerWork(title_fetcher._TITLE_BYTES_RE)
-    monkeypatch.setattr(title_fetcher, "_TITLE_BYTES_RE", counter)
+    counter = _ScanWork()
+    for name in ("_TITLE_OPEN_BYTES_RE", "_TITLE_CLOSE_BYTES_RE"):
+        monkeypatch.setattr(title_fetcher, name, counter.wrap(getattr(title_fetcher, name)))
 
     prose = b"<p>" + b"Ordinary prose about the subject. " * 2_000 + b"</p>"
     normal = b"<html><head><title>Normal Page</title></head><body>" + prose + b"</body></html>"
@@ -757,14 +750,14 @@ def test_the_title_stop_condition_is_linear_in_the_bytes_received(monkeypatch):
 
     counter.work = 0
     hostile = b"<html><head>" + b"<title>" * 4_000
-    client = _fetch_client({"hostile.org": ("text/html", CountingStream(hostile))})
+    # In 64-byte chunks: the check runs after each of them.
+    client = _fetch_client({"hostile.org": ("text/html", CountingStream(hostile, chunk=64))})
     assert title_fetcher.fetch_title("https://hostile.org/a", client=client) == (
         "https://hostile.org/a"
     )
-    with known_defect():
-        assert counter.work <= 8 * len(hostile), (
-            f"{counter.work} byte visits for {len(hostile)} bytes received"
-        )
+    assert counter.work <= 8 * len(hostile), (
+        f"{counter.work} byte visits for {len(hostile)} bytes received"
+    )
 
 
 def _difflib_line_events(fn):

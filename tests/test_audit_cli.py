@@ -306,11 +306,6 @@ def test_capture_reads_stdin_only_when_asked_or_when_no_message(monkeypatch):
     assert seen == ["inline", "from stdin", "from stdin"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="--triage '' (what /triage with no argument passes) runs a capture of stdin and exits 0",
-)
 def test_empty_triage_argument_is_not_a_capture(tmp_path):
     """commands/triage.md runs `--triage "$ARGUMENTS"`; with no argument that is "".
 
@@ -326,8 +321,7 @@ def test_empty_triage_argument_is_not_a_capture(tmp_path):
 
     proc = _run([main, "--triage", ""], tmp_path, creds=True, stdin="nothing cited here")
     captures = [r for r in _log_records(tmp_path) if "urls_seen" in r]
-    with known_defect():
-        assert captures == [], f"--triage '' ran a capture: {captures}"
+    assert captures == [], f"--triage '' ran a capture: {captures}"
     assert proc.returncode != 0
 
 

@@ -324,11 +324,6 @@ def _body_with_title_at(offset: int) -> bytes:
     return head + pad + b"-->" + b"<title>Real Title Here</title></head><body>"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="title_fetcher stores a title cut at MAX_BYTES when </title> lies past the cap",
-)
 def test_a_title_straddling_the_byte_cap_is_not_stored_as_a_fragment() -> None:
     """title_fetcher.py:403 vs :425. Whether the title is WHOLE is decided by
     searching the entire buffer, but the body parsed is `buffer[:MAX_BYTES]`.
@@ -346,8 +341,7 @@ def test_a_title_straddling_the_byte_cap_is_not_stored_as_a_fragment() -> None:
 
     straddling = _body_with_title_at(cap - 15) + b"word " * 20_000
     got = title_fetcher.fetch_title(url, client=_title_client(straddling))
-    with known_defect():
-        assert got in ("Real Title Here", url), got
+    assert got in ("Real Title Here", url), got
 
 
 # --- the host pacer ----------------------------------------------------------

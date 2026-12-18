@@ -320,12 +320,6 @@ def test_a_deferred_replay_leaves_the_entry_exactly_as_it_was(db: Path) -> None:
     assert f"still failing: {URL}" in body and f"recovered: {OTHER}" in body
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="capture.py:450+551 enqueue_retry twice for one failed POST, so attempts=2 "
-    "per failure and the drain abandons a URL after 3 tries, not RETRY_MAX_ATTEMPTS",
-)
 def test_one_failed_post_counts_one_attempt_toward_abandonment(db: Path) -> None:
     # Positive control: a failed write on the RECURRING branch is queued once.
     insert_url(db, OTHER, "KKKK7777", date(2026, 1, 1))
@@ -344,8 +338,7 @@ def test_one_failed_post_counts_one_attempt_toward_abandonment(db: Path) -> None
     entries = retry_queue_entries(db)
     assert [e["url_canonical"] for e in entries] == [URL]
     assert entries[0]["seen_date"] == TODAY.isoformat()
-    with known_defect():
-        assert entries[0]["attempts"] == 1, "one failed POST was counted as two attempts"
+    assert entries[0]["attempts"] == 1, "one failed POST was counted as two attempts"
 
     # Consequence: every replay fails the same way; count POSTs to abandonment.
     now = T0
@@ -514,7 +507,10 @@ def test_an_interrupted_post_is_held_queued_and_settled_without_a_duplicate(db: 
     assert (row["zotero_key"], row["pending_key"]) == ("", pending)
     entries = retry_queue_entries(db)
     assert [(e["url_canonical"], e["attempts"]) for e in entries] == [(URL, 1)]
-    assert entries[0]["last_error"] == "interrupted after the POST was issued"
+    # Since #79 the queued error also names its cause.
+    assert entries[0]["last_error"] == (
+        "interrupted after the POST was issued: connection reset reading the response"
+    )
 
     z.post_error = None
 

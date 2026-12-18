@@ -348,14 +348,6 @@ def test_retry_queue_failure_time_is_read_when_the_failure_happens(tmp_path, mon
         )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason=(
-        "one failed POST is enqueued twice (inner 'issued' handler, then the "
-        "ZoteroError handler), so retry_queue.attempts starts at 2, not 1"
-    ),
-)
 def test_one_failed_post_counts_one_attempt(tmp_path, monkeypatch):
     db, result, _t0 = _ticking_capture(tmp_path, monkeypatch, _post_fails_for_beta())
     assert [e.code for e in result.errors] == ["zotero_error"]
@@ -366,8 +358,7 @@ def test_one_failed_post_counts_one_attempt(tmp_path, monkeypatch):
     assert entry["last_error"] == "POST /items failed: 503 upstream"
     # The defect: one failure, two attempts. RETRY_MAX_ATTEMPTS is 5, so the
     # drain abandons after three real tries, not five.
-    with known_defect():
-        assert entry["attempts"] == 1, f"one failure counted {entry['attempts']} attempts"
+    assert entry["attempts"] == 1, f"one failure counted {entry['attempts']} attempts"
 
 
 # --- the operation journal, written by real processes ---------------------------
