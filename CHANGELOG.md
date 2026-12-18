@@ -387,6 +387,37 @@ All five reproduced on 0.66.0 before anything was changed.
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
 
+### `show_claims.py` printed what it was handed, and created what it was asked to read
+
+All reproduced before anything was changed; `tests/test_show_claims.py` is the
+first test that ever executed this script (0% coverage before, 98% after).
+
+- **A stored claim could drive the auditor's terminal.** A claim is the sentence
+  around a URL as written, and the capture path keeps control characters, so a
+  message quoting coloured terminal output, or a page carrying an OSC 52
+  clipboard write, replayed that sequence when the claims were listed. Control
+  characters and bidi overrides are now printed escaped (`\x1b[31m`), and only
+  at the terminal: the stored claim is unchanged.
+- **One claim the terminal could not encode ended the listing**, including the
+  `[…]` marker on every truncated claim on a latin-1 terminal. That character is
+  now escaped and the listing continues.
+- **`--search` reported its page size as the total.** "5 claim(s) matching" was
+  printed for 8 matches; a cut listing now says more match. A `--limit` larger
+  than SQLite's integer raised `OverflowError`; it now means all of them, as a
+  negative limit already did.
+- **`--url` matched only the exact canonical spelling.** The URL as cited, with
+  a capitalised host, a trailing slash, a fragment or a tracking parameter,
+  reported "no claims recorded" for a source that has them. The exact spelling is
+  still tried first, then its canonical form. The module's own usage example
+  (`--url doi.org/10.1`) could never match anything and now shows a full URL.
+- **The tool documented as read-only created an empty index** (and its
+  directories) wherever the configuration pointed, then reported "Nothing
+  recorded yet", so a mistyped state directory looked like an empty index. A
+  missing index is now reported with its path and not created; the exit status
+  is unchanged.
+- **Missing credentials and a non-UTF-8 argument were tracebacks.** They are a
+  message (exit 1) and a usage error (exit 2).
+
 ### `repair_urls` printed the stored URLs it lists raw, so a row could rewrite the plan
 
 Both reproduced on 0.66.0 before anything was changed.
