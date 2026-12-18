@@ -35,6 +35,21 @@ _CACHE_PARTS = (".claude", "plugins", "cache")
 # deliberate and guarded.
 REGISTRY_PATH = Path.home() / ".claude" / "plugins" / "installed_plugins.json"
 
+# Everything `Path.resolve` raises on a path it cannot canonicalise. OSError
+# alone was caught, so these escaped a function documented to answer None:
+# RuntimeError is a symlink loop on 3.11 and 3.12 (3.13 returns the looping
+# path instead), ValueError is a NUL byte, and UnicodeEncodeError -- a
+# ValueError -- is a lone surrogate, which a JSON `\ud800` escape decodes to.
+_UNRESOLVABLE = (OSError, RuntimeError, ValueError)
+
+
+def _canonical(path: Path) -> Path | None:
+    """`path` resolved, or None when no filesystem path can be derived from it."""
+    try:
+        return path.resolve()
+    except _UNRESOLVABLE:
+        return None
+
 
 def _identity(own_root: Path | None) -> tuple[str, str | None, Path | None]:
     """(plugin, marketplace, subtree) implied by where the caller lives.
@@ -44,10 +59,10 @@ def _identity(own_root: Path | None) -> tuple[str, str | None, Path | None]:
     """
     if own_root is None:
         return PLUGIN_NAME, None, None
-    try:
-        parts = own_root.resolve().parts
-    except OSError:
+    resolved = _canonical(own_root)
+    if resolved is None:
         return PLUGIN_NAME, None, None
+    parts = resolved.parts
     for i in range(len(parts) - len(_CACHE_PARTS) - 2):
         if parts[i : i + len(_CACHE_PARTS)] == _CACHE_PARTS:
             rest = parts[i + len(_CACHE_PARTS) :]
@@ -84,7 +99,9 @@ def resolve_pinned(
         registry_path = REGISTRY_PATH
     try:
         data = json.loads(Path(registry_path).read_text())
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
+        # RecursionError is not a ValueError: `json.loads` raises it on nesting
+        # deeper than the interpreter's limit, which is still valid JSON.
         return None, None
     if not isinstance(data, dict):
         return None, None
@@ -118,9 +135,10 @@ def resolve_pinned(
             raw = entry.get("installPath")
             if not isinstance(raw, str) or not raw:
                 return None, None
-            try:
-                path = Path(raw).resolve()
-            except OSError:
+            # A path that cannot be resolved names no root. Skipping it costs
+            # only this entry, and matches the shell, whose `cd` fails on it.
+            path = _canonical(Path(raw))
+            if path is None:
                 continue
             candidates.append((path, _parse_when(entry)))
 
@@ -129,11 +147,12 @@ def resolve_pinned(
         return None, None
 
     resolved = distinct.pop()
-    # A root may only ever forward inside its own marketplace/plugin subtree.
+    # A root may only ever forward inside its own marketplace/plugin subtree,
+    # and strictly below it: `relative_to` accepts the subtree itself, which is
+    # the plugin directory and not a version root, and the shell trampoline's
+    # `"$ZP_SUBTREE"/*` refuses it.
     if subtree is not None:
-        try:
-            resolved.relative_to(subtree.resolve())
-        except ValueError:
+        if subtree not in resolved.parents:
             return None, None
     # The NEWEST timestamp among entries naming this root, not whichever was
     # serialised first — two entries agreeing on the path but differing in

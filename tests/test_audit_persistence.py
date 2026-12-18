@@ -533,20 +533,15 @@ def _write_registry(home: Path, install_path: str) -> Path:
     return registry
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="registry.resolve_pinned catches only OSError around Path.resolve(); a NUL "
-    "in installPath raises ValueError, and the SessionStart health check crashes on it",
-)
 def test_a_registry_path_with_a_nul_byte_resolves_to_do_not_guess(tmp_path: Path) -> None:
     """`resolve_pinned` documents (None, None) as its answer to any registry it
     cannot use, and wraps `Path(raw).resolve()` in `except OSError` for exactly
     that. A NUL in `installPath` (valid JSON: "\\u0000") makes `resolve()` raise
     ValueError instead -- the class LESSONS.md records for `inet_aton` and
     `Path.exists`. capture and staleness wrap the call in `except Exception`;
-    the health checker does not, so every session start prints a traceback and
-    exits non-zero instead of reporting the log.
+    the health checker does not, so every session start printed a traceback and
+    exited non-zero instead of reporting the log. Fixed in `registry.py` (#95):
+    such an entry is now skipped.
     """
     # Positive control: a well-formed registry, through the real checker.
     ok_state = tmp_path / "ok" / "state"
@@ -565,8 +560,7 @@ def test_a_registry_path_with_a_nul_byte_resolves_to_do_not_guess(tmp_path: Path
     bad_state.mkdir(parents=True)
     bad_registry = _write_registry(bad_state / ".home", str(root) + "\x00evil")
     bad = _run_checker(bad_state)
-    with known_defect():
-        assert (bad.returncode, bad.stdout) == (0, ""), (
-            f"the health check crashed on a registry it should decline to read: {bad.stderr!r}"
-        )
+    assert (bad.returncode, bad.stdout) == (0, ""), (
+        f"the health check crashed on a registry it should decline to read: {bad.stderr!r}"
+    )
     assert resolve_pinned(own_root=None, registry_path=bad_registry) == (None, None)
