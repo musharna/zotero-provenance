@@ -179,6 +179,29 @@ All four reproduced on 0.66.0 against a mocked Zotero before anything was change
   expected form. Every value a host can actually take, IPv6 and IDNA included,
   is accepted as before.
 
+### The pin resolver raised on four registries it promised to answer
+
+`registry.resolve_pinned` documents (None, None) as its answer to anything it
+cannot use. All four reproduced on 0.66.0 before anything was changed.
+
+- **One impossible `installPath` stopped the health check.** A NUL byte or a lone
+  surrogate (`\u0000`, `\ud800`, both valid JSON) made `Path.resolve` raise
+  ValueError, and a symlink loop raised RuntimeError on Python 3.11 and 3.12;
+  only OSError was caught. The health checker resolves the pin before reading
+  any flag, so every session start reported "the health check itself failed",
+  and `--list-incidents` and `--ack` could not run at all. Such an entry is now
+  skipped, as the shell trampoline's `cd` skips it, and a valid sibling still
+  resolves.
+- **A registry nested past the recursion limit raised RecursionError**, which is
+  not a ValueError. It now reads as unreadable.
+- **A caller root with a NUL byte raised** instead of falling back to "not in a
+  plugin cache", the fallback already documented for a root that cannot be
+  resolved.
+- **A pin to the `<marketplace>/<plugin>` directory itself was accepted.** The
+  containment check used `relative_to`, which accepts a path relative to
+  itself; the shell trampoline requires a root strictly below it and refused.
+  Python now refuses too, and a test runs the real trampoline next to it.
+
 ### One malformed log line silenced the whole health check
 
 Each of these reproduced on 0.66.0 through the real SessionStart hook, which
@@ -206,6 +229,29 @@ Two wrong answers that did not crash are also fixed:
   writer is part-way through its very first record, was reported as a log that
   "cannot be assessed". The torn final line was already exempt once the log held
   a record, and it is now exempt in this case too.
+
+### `cli.py`: an empty `/triage` ran a capture, and five inputs escaped the hook's guard
+
+All reproduced on 0.66.0 before anything was changed; each has a test seen failing
+there, beside a positive control (`tests/test_cli_correctness.py`).
+
+- **`/triage` with no argument ran a capture and reported success.** The command
+  passes `--triage "$ARGUMENTS"`, and `main` dispatched on the truthiness of the
+  value, so `--triage ""` fell through to the capture path: it read stdin, wrote a
+  capture line and exited 0. It is now a triage that exits 2 with `no URL given`.
+- **Triaging a URL whose capture was still in flight crashed.** A claimed row has
+  an empty item key until its POST lands; that key made `add_tags` fetch the item
+  *list* and fail on it, recorded as a `capture-bootstrap-error`. It now exits 2
+  saying the URL has no Zotero item yet.
+- **One undecodable byte on stdin lost the whole message**, and under `--detach`
+  (both hooks) escaped as a traceback. That byte now reads as U+FFFD and the
+  message's citations are captured. A closed stdin is an empty message.
+- **`ZOTERO_CAPTURE_WORKER_DEADLINE_S` values that `int()` or `signal.alarm`
+  refuse** (`²`, 5000 digits, 2**31 and up) killed the detached worker after the
+  hook had returned. They now fall back to the 120 s default, as `0` already did.
+- **A SIGTERM between installing the handler and loading the config** escaped
+  `main` as a traceback instead of the `hook-terminated` refusal; the guard now
+  starts right after the handler is installed.
 
 ### A page served at an address with a user name read as a bot wall
 
@@ -358,6 +404,24 @@ A correctness review of `repair.py`. Each defect reproduced on 0.66.0 in
 - **The bracket closing an IPv6 literal was cut as a stray tail**, so
   `https://[2606:4700::1111]**` "corrected" to `https://[2606:4700::1111` and
   was not repaired, and a healthy authority-only IPv6 address was altered.
+
+### Capture's failure handling: one failure, one attempt, one URL
+
+Found by a review of `capture.py`. All three reproduced on 0.66.0 before anything
+was changed (`tests/test_capture_failure_bookkeeping.py`).
+
+- **One failed POST counted as two retry attempts.** The POST's own handler
+  queued the URL and re-raised, and the per-URL `ZoteroError` handler queued it
+  again, so a URL was abandoned after three real failures instead of five. A
+  failure is now queued in one place. That place also reports a full queue for a
+  POST cut off by a transport error, which used to overflow without a word.
+- **A failure while recording one URL's failure cost the rest of the message.**
+  When the index refused the retry-queue write or the dropped-row delete (locked,
+  full disk), the exception left the loop: later URLs were not captured and the
+  run wrote no log line. It is now that URL's error, and the loop carries on.
+- **A claim lost mid-POST consumed another session's queued sightings.** The
+  tags queued for the claim's successor were written onto the orphan item and
+  cleared from the queue. They are now left for the item the index points at.
 
 ### Five inputs the fuzzer found raised instead of answering (#53)
 
@@ -829,6 +893,32 @@ All reproduced against `github_visibility.py` as it stood on 0.66.0.
   on the first request, and `gh` output that was not UTF-8 raised from
   `read_token`. Both now read as no token, with a warning that names the source
   and never the value; a bad `GITHUB_TOKEN` is not swapped for `gh`'s login.
+
+### The title fetcher, reviewed on its own
+
+Each reproduced against the module before it was changed, with a test seen to
+fail there and a positive control beside it.
+
+- **A page could hold the fetcher for half a minute.** The "whole title has
+  arrived" test was one regex searched over the whole buffer after every chunk;
+  a page of `<title>` with no closing tag made every search quadratic (64 KiB:
+  2.0 s; a 433-byte gzip response inflating to one 256 KiB chunk: 29.9 s), and the 1 s deadline is
+  only read between chunks. Cleaning a title of unclosed `<sup` had the same
+  shape (240 KB: 5 s). Both scans are now linear.
+- **`faß.de` was fetched as `fass.de`.** The address guard resolved, pinned and
+  SNI-named the Unicode form of the host, which Python encodes with IDNA 2003,
+  while the Host header carried the IDNA 2008 name. The guard now uses the name
+  the URL actually puts on the wire, and a 64-character label is refused as
+  unresolvable instead of escaping as a `UnicodeError`.
+- **Escaped titles were decoded twice.** MDN's "&lt;sup&gt;: The Superscript
+  element" was stored as ": The Superscript element", "AT&amp;amp;T" as "AT&T".
+  A scraped title is now the element's source, decoded once.
+- **A title cut short could still be stored.** A title straddling the 256 KiB
+  read cap, or one cut by the deadline behind a commented-out `<title>`, came
+  back as "Real Tit". A title is taken only when its closing tag was read.
+- **A redirect notice was stored as a title.** A 3xx that httpx did not follow
+  (no Location) was read like a page, so "Object moved" became the cited work's
+  title. Only a 2xx is read now.
 
 ## 0.66.0 — 2026-11-15
 

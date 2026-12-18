@@ -49,7 +49,7 @@ from zotero_capture.sqlite_cache import (
     retry_queue_entries,
 )
 from zotero_capture.url_processing import NO_CAPTURE_MARKER
-from zotero_capture.zotero_client import ItemGone, ZoteroClient, ZoteroError
+from zotero_capture.zotero_client import ZoteroClient, ZoteroError
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 CITED = "https://journal-site.net/paper"
@@ -238,13 +238,6 @@ def test_run_triage_return_codes_match_the_triage_command(tmp_path, monkeypatch,
     assert zotero.add_tags.call_count == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="run_triage on a URL whose capture is still claimed (empty zotero_key) "
-    "passes the empty key to add_tags, which raises ItemGone (no request since #80), "
-    "so it crashes instead of exiting 2",
-)
 def test_run_triage_on_an_unfinished_claim_sends_no_request(tmp_path):
     db = tmp_path / "i.db"
     init_db(db)
@@ -269,11 +262,8 @@ def test_run_triage_on_an_unfinished_claim_sends_no_request(tmp_path):
         ]
         recorder.requests.clear()
 
-        # Defect: the row exists but has no item yet. There is nothing to tag.
-        # Before #80 the empty key reached GET /items/ and crashed on the list
-        # it returned (AttributeError); the client now refuses the key unsent.
-        with known_defect(ItemGone):
-            assert cli.run_triage(url=pending, db_path=db, zotero=zotero) == 2
+        # The row exists but has no item yet. There is nothing to tag.
+        assert cli.run_triage(url=pending, db_path=db, zotero=zotero) == 2
     assert recorder.requests == []
 
 
@@ -549,12 +539,6 @@ def test_a_failed_replay_keeps_its_entry_and_an_exhausted_one_is_abandoned(tmp_p
     assert retry_queue_depth(db) == 2  # a dry run removes nothing
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="capture_message enqueues a failed, issued POST twice (inner BaseException "
-    "handler and outer ZoteroError handler), so one failure counts as two attempts",
-)
 def test_one_failed_write_counts_one_retry_attempt(tmp_path):
     db = tmp_path / "i.db"
     init_db(db)
@@ -579,8 +563,7 @@ def test_one_failed_write_counts_one_retry_attempt(tmp_path):
     # Positive control: a failed re-tag is one failure and one attempt.
     assert attempts[recurring] == 1
     # Defect: a failed POST is also one failure.
-    with known_defect():
-        assert attempts[CITED] == 1
+    assert attempts[CITED] == 1
 
 
 def test_format_drain_report_lists_each_url_under_its_outcome():

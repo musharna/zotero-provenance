@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from defusedxml import ElementTree  # arXiv Atom is remote input
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, UnicodeDammit
 
 from . import USER_AGENT
 from .url_processing import (
@@ -48,8 +48,27 @@ class UnsafeHostError(Exception):
 
 
 def _resolve(host: str) -> Sequence[IPAddress]:
-    """Every address a connection to `host` could actually land on."""
-    return [ipaddress.ip_address(info[4][0]) for info in socket.getaddrinfo(host, None)]
+    """Every address a connection to `host` (an A-label) could actually land on.
+
+    Passed to getaddrinfo as BYTES. Given a str, Python first encodes it with its
+    own "idna" codec, which is IDNA 2003: it maps the deviation characters (`ß`,
+    `ς`, ZWJ, ZWNJ) onto other letters, so `faß.de` would be looked up as
+    `fass.de`, a different registration, and it raises UnicodeError (not
+    OSError) on a label over 63 characters, which escaped the guard untyped.
+    """
+    return [
+        ipaddress.ip_address(info[4][0]) for info in socket.getaddrinfo(host.encode("ascii"), None)
+    ]
+
+
+def _a_label(url: httpx.URL) -> str:
+    """The URL's host exactly as it goes on the wire: httpx's IDNA 2008 A-label.
+
+    `url.host` is the Unicode form, for display. Anything that resolves or
+    verifies the name must use this one, or it can name a different host than
+    the Host header does.
+    """
+    return url.raw_host.decode("ascii")
 
 
 def _pin_to_address(request: httpx.Request, ip: IPAddress) -> httpx.Request:
@@ -60,8 +79,10 @@ def _pin_to_address(request: httpx.Request, ip: IPAddress) -> httpx.Request:
     Host header keeps it. And TLS must be negotiated and the certificate checked
     against the name, not the address, so it also goes in the sni_hostname
     extension — httpcore uses `sni_hostname or origin.host` as server_hostname.
+    The SNI name is the A-label: `ssl` IDNA-2003-encodes a str hostname, which
+    would verify `faß.de`'s connection against `fass.de`'s certificate.
     """
-    hostname = request.url.host
+    hostname = _a_label(request.url)
     authority = request.headers.get("Host") or request.url.netloc.decode("ascii")
     request.url = request.url.copy_with(host=str(ip))
     request.headers["Host"] = authority
@@ -94,7 +115,7 @@ class GuardedTransport(httpx.BaseTransport):
         self._resolve = resolve
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        host = request.url.host
+        host = _a_label(request.url)
         literal = parse_ip_literal(host)
         candidates: Sequence[IPAddress]
         if literal is not None:
@@ -177,11 +198,127 @@ def build_fetch_client(
     )
 
 
-_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+# "A whole title has arrived" -- an opening <title ...> followed by a closing
+# </title> -- decided in linear time. It was one regex, `<title[^>]*>.*?</title>`,
+# searched over the whole buffer after every chunk: with no closing tag, every
+# `<title` in the buffer starts a scan to its end, so 64 KiB of `<title>` took
+# 2 s per search, a 433-byte gzip body inflating to one 256 KiB chunk took
+# 29.9 s, and the deadline is only read between chunks. Only the FIRST opener
+# needs examining: its tag ends at the first `>` after it, and any later
+# opener's tag ends no earlier, so if no closer follows the first opener's tag,
+# none follows any later one's. Same verdict and same span as that regex, one
+# pass each.
+_TITLE_OPEN_RE = re.compile(r"<title", re.IGNORECASE)
+_TITLE_OPEN_BYTES_RE = re.compile(rb"<title", re.IGNORECASE)
+_TAG_REST_RE = re.compile(r"[^>]*>")
+_TAG_REST_BYTES_RE = re.compile(rb"[^>]*>")
+_TITLE_CLOSE_RE = re.compile(r"</title>", re.IGNORECASE)
+_TITLE_CLOSE_BYTES_RE = re.compile(rb"</title>", re.IGNORECASE)
 
-# The same pattern over bytes, used as the streaming stop condition: it is the
-# test for "a whole title has arrived", not merely "some closing tag has".
-_TITLE_BYTES_RE = re.compile(rb"<title[^>]*>.*?</title>", re.IGNORECASE | re.DOTALL)
+
+def _whole_title_span(text: str | bytes | bytearray, pos: int = 0) -> tuple[int, int] | None:
+    """(start, end) of the inner source of the first whole <title> element at
+    or after `pos`, or None if no opening tag is followed by a closing one."""
+    if isinstance(text, str):
+        opener, rest, closer = _TITLE_OPEN_RE, _TAG_REST_RE, _TITLE_CLOSE_RE
+    else:
+        opener, rest, closer = _TITLE_OPEN_BYTES_RE, _TAG_REST_BYTES_RE, _TITLE_CLOSE_BYTES_RE
+    start = opener.search(text, pos)
+    if start is None:
+        return None
+    tag = rest.match(text, start.end())
+    if tag is None:
+        return None
+    end = closer.search(text, tag.end())
+    if end is None:
+        return None
+    return tag.end(), end.start()
+
+
+class _TitleArrival:
+    """`_whole_title_span(buffer) is not None`, kept up to date as the buffer grows.
+
+    The read loop asks after every chunk. Asking `_whole_title_span` afresh
+    rescans from byte 0 each time, which is quadratic in the chunk count: 256 KiB
+    in 64-byte chunks cost 0.15 s against 2.8 ms for 32 KiB. This keeps where each
+    of the three scans got to and resumes there, backing up only far enough to
+    catch an opener or closer split across chunks. Same verdict, linear total.
+    """
+
+    _OPEN_LEN = len(b"<title")
+    _CLOSE_LEN = len(b"</title>")
+
+    def __init__(self) -> None:
+        self._content_at: int | None = None  # just past the opener's `>`
+        self._opener_end: int | None = None  # just past `<title`
+        self._resume = 0
+
+    def complete(self, buffer: bytes | bytearray) -> bool:
+        if self._opener_end is None:
+            m = _TITLE_OPEN_BYTES_RE.search(buffer, self._resume)
+            if m is None:
+                self._resume = max(0, len(buffer) - (self._OPEN_LEN - 1))
+                return False
+            self._opener_end = self._resume = m.end()
+        if self._content_at is None:
+            gt = buffer.find(b">", self._resume)
+            if gt < 0:
+                self._resume = len(buffer)
+                return False
+            self._content_at = self._resume = gt + 1
+        if _TITLE_CLOSE_BYTES_RE.search(buffer, self._resume) is None:
+            self._resume = max(self._content_at, len(buffer) - (self._CLOSE_LEN - 1))
+            return False
+        return True
+
+
+def _source_offset(text: str, line: int, column: int) -> int:
+    """html.parser's (line, column) position as an index into `text`.
+
+    Lines are counted on "\n" alone, exactly as `HTMLParser.updatepos` counts them.
+    """
+    offset = 0
+    for _ in range(line - 1):
+        offset = text.index("\n", offset) + 1
+    return offset + column
+
+
+def _title_source(body: bytes, url: str) -> str | None:
+    """The source inside the document's <title> element, entity references and
+    literal tags as written; None when it has no title or the title never closes.
+
+    Not BeautifulSoup's text of the element. That text is already decoded, and
+    `fetch_title` cleans every title once (strips inline markup, unescapes), so a
+    scraped title was decoded twice: MDN's "&lt;sup&gt;: The Superscript element"
+    lost its subject and "AT&amp;amp;T" became "AT&T". From the source, the one
+    cleaning pass sees a literal tag as a tag and an escaped one as text, exactly
+    as it does for a resolver's typeset title.
+
+    bs4 still chooses WHICH element, because it skips comments and scripts and a
+    scan of raw text cannot. That element must close in the source, or it is a
+    fragment: the read loop's whole-title test can be satisfied by a commented
+    out <title> while the real one is cut off by the deadline or the byte cap,
+    and bs4 hands back an unclosed <title> as though it were whole.
+    """
+    # Decoded here, as bs4 would decode the bytes itself, so that the positions
+    # it reports index into a string this function holds.
+    markup = UnicodeDammit(body, is_html=True).unicode_markup
+    if markup is None:
+        markup = body.decode("utf-8", errors="replace")
+    try:
+        tag = BeautifulSoup(markup, "html.parser").find("title")
+    except Exception as e:  # html.parser raises on some malformed markup
+        logger.debug("bs4 parse failed for %s: %s", url, e)
+        span = _whole_title_span(markup)
+    else:
+        if tag is None or tag.sourceline is None or tag.sourcepos is None:
+            return None
+        start = _source_offset(markup, tag.sourceline, tag.sourcepos)
+        span = _whole_title_span(markup, start)
+    if span is None:
+        return None
+    return markup[span[0] : span[1]]
+
 
 # Some hosts serve identifiers, not web pages: a DOI, an arXiv id, a PMID, a repo
 # path. Each has an authoritative metadata API, and the HTML behind it is slower
@@ -195,8 +332,11 @@ _CSL_ACCEPT = "application/vnd.citationstyles.csl+json"
 # 10.1101/2024.01.15.575765 -> "Combining RAS\n <sup>G12C</sup>\n (ON)").
 # Only these tags are stripped, never a bare "<": a title may legitimately read
 # "Cost < 5% of baseline", and eating that would corrupt real metadata.
+# The attributes are `[^<>]*`, not `[^>]*`: a tag cannot contain `<`, and with
+# `[^>]*` every unclosed `<sup` scanned to the end of the title, which made a
+# title of them quadratic to clean (240 KB: 5 s, after the read deadline).
 _MARKUP_RE = re.compile(
-    r"</?(?:sup|sub|i|b|em|strong|span|scp|sc|inf|u|tt|small|br|p|mml:[a-z]+)\b[^>]*>",
+    r"</?(?:sup|sub|i|b|em|strong|span|scp|sc|inf|u|tt|small|br|p|mml:[a-z]+)\b[^<>]*>",
     re.IGNORECASE,
 )
 _WS_RE = re.compile(r"\s+")
@@ -378,12 +518,17 @@ def _fetch_title_raw(url: str, *, client: httpx.Client | None = None) -> str:
         # fall through and scrape the page as before.
         with client.stream("GET", url) as resp:
             answered_by = str(resp.url)
-            if resp.status_code >= 400:
+            # Only a success is the page. A redirect reaches here only when it
+            # was not followed (no Location, or a 300 offering a choice), and its
+            # body is the server's notice, whose <title> -- "Object moved",
+            # "300 Multiple Choices" -- names no cited work.
+            if not resp.is_success:
                 return url
             ctype = resp.headers.get("content-type", "")
             if "html" not in ctype.lower():
                 return url
             buffer = bytearray()
+            arrival = _TitleArrival()
             complete = False
             whole_document = False
             for chunk in resp.iter_bytes():
@@ -400,7 +545,7 @@ def _fetch_title_raw(url: str, *, client: httpx.Client | None = None) -> str:
                 # </TITLE> stops the read, and a stray "</title>" inside a script
                 # cannot stop it early, because there is no opening tag in front
                 # of it to complete the pattern.
-                if not complete and _TITLE_BYTES_RE.search(buffer):
+                if not complete and arrival.complete(buffer):
                     complete = True
                 # Reading does not stop at the title any more. Whether these
                 # bytes are the resource at all is decided from how much prose
@@ -453,19 +598,7 @@ def _fetch_title_raw(url: str, *, client: httpx.Client | None = None) -> str:
                     visible_text_chars(body),
                 )
                 return url
-        try:
-            soup = BeautifulSoup(body, "html.parser")
-            tag = soup.find("title")
-            if tag:
-                text = tag.get_text(separator=" ", strip=True)
-                if text:
-                    return text
-        except Exception as e:
-            logger.debug("bs4 parse failed for %s: %s", url, e)
-            m = _TITLE_RE.search(body.decode("utf-8", errors="replace"))
-            if m:
-                return m.group(1).strip()
-        return url
+        return _title_source(body, url) or url
     except (httpx.HTTPError, OSError) as e:
         logger.debug("title fetch failed for %s: %s", url, e)
         return url

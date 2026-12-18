@@ -464,9 +464,10 @@ def test_a_post_that_committed_and_lost_its_response_is_settled_by_the_drain(db:
     assert list(lib.items) == [pending], "the fake must have committed the item"
     assert lookup_url(db, URL)["zotero_key"] == "", "the claim stays: the POST went out"
     [entry] = retry_queue_entries(db)
+    # Since #79 the queued error also names its cause.
     assert (entry["attempts"], entry["last_error"], entry["seen_date"]) == (
         1,
-        "interrupted after the POST was issued",
+        "interrupted after the POST was issued: response lost after commit",
         "2026-05-05",
     )
 
@@ -663,11 +664,6 @@ def test_retry_after_is_obeyed_capped_or_ignored(header: str, penalty: float) ->
 # (d47b832, 6a26033); they stay as regression tests.
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="one failed POST is queued twice, so it spends 2 of the RETRY_MAX_ATTEMPTS attempts",
-)
 def test_one_failed_post_counts_one_attempt(db: Path) -> None:
     lib = FakeLibrary()
     # Positive control: a failure on the recurring path counts exactly one.
@@ -683,15 +679,9 @@ def test_one_failed_post_counts_one_attempt(db: Path) -> None:
         result = _capture(db, z)
     assert [e.code for e in result.errors] == ["zotero_error"]
     attempts = {e["url_canonical"]: e["attempts"] for e in retry_queue_entries(db)}
-    with known_defect():
-        assert attempts == {OTHER: 1, URL: 1}, attempts
+    assert attempts == {OTHER: 1, URL: 1}, attempts
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="a URL whose POST keeps failing is abandoned after 3 POSTs, not RETRY_MAX_ATTEMPTS",
-)
 def test_a_failing_post_gets_the_full_attempt_budget_before_it_is_abandoned(db: Path) -> None:
     lib = FakeLibrary()
     lib.fault = _when("POST", lambda lib, r: httpx.Response(500, text="boom"))
@@ -708,15 +698,9 @@ def test_a_failing_post_gets_the_full_attempt_budget_before_it_is_abandoned(db: 
 
     # Positive control: the bound is enforced at all.
     assert abandoned_on is not None and retry_queue_depth(db) == 0
-    with known_defect():
-        assert lib.calls("POST") == RETRY_MAX_ATTEMPTS, lib.calls("POST")
+    assert lib.calls("POST") == RETRY_MAX_ATTEMPTS, lib.calls("POST")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="a full queue silently drops a URL whose POST timed out after it was issued",
-)
 def test_overflow_after_an_issued_post_times_out_is_reported(db: Path, tmp_path: Path) -> None:
     # Positive control: the same overflow on a ZoteroError IS reported.
     control = tmp_path / "control.db"
@@ -734,8 +718,7 @@ def test_overflow_after_an_issued_post_times_out_is_reported(db: Path, tmp_path:
     with lib.client() as z:
         result = _capture(db, z)
     assert URL not in {e["url_canonical"] for e in retry_queue_entries(db)}
-    with known_defect():
-        assert [e.code for e in result.errors] == ["unexpected", "retry_queue_full"], result.errors
+    assert [e.code for e in result.errors] == ["unexpected", "retry_queue_full"], result.errors
 
 
 def test_a_refused_replay_is_not_reported_as_recovered(db: Path, monkeypatch) -> None:

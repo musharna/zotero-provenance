@@ -100,11 +100,6 @@ def _events(state: Path) -> list[str]:
 # --- the hook's own inputs: environment and stdin ----------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="cli._worker_deadline: str.isdigit() admits '²' and 4300+ digit values that int() rejects",
-)
 @pytest.mark.parametrize("raw", ["²", "9" * 5000])
 def test_a_deadline_that_is_digits_but_not_an_int_falls_back(monkeypatch, raw):
     """`_worker_deadline` guards `int(raw)` with `raw.isdigit()`, which is True
@@ -118,8 +113,7 @@ def test_a_deadline_that_is_digits_but_not_an_int_falls_back(monkeypatch, raw):
         assert cli._worker_deadline() == expected
 
     monkeypatch.setenv("ZOTERO_CAPTURE_WORKER_DEADLINE_S", raw)
-    with known_defect(ValueError):
-        assert cli._worker_deadline() == cli.WORKER_DEADLINE_S
+    assert cli._worker_deadline() == cli.WORKER_DEADLINE_S
 
 
 def _run_capture_cli(state: Path, stdin: bytes, **extra_env: str) -> subprocess.CompletedProcess:
@@ -141,11 +135,6 @@ def _run_capture_cli(state: Path, stdin: bytes, **extra_env: str) -> subprocess.
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="cli._detach: the worker's signal.alarm(_worker_deadline()) raises ValueError on '²' and the capture is lost",
-)
 def test_a_detached_worker_survives_an_unparseable_deadline(tmp_path):
     """Real execution of the hook path. The hook process returns 0 either way;
     the bug is in the worker, which dies with a traceback before it does any
@@ -164,16 +153,10 @@ def test_a_detached_worker_survives_an_unparseable_deadline(tmp_path):
     )
     # The hook itself exits 0 either way; the defect is in the worker it forked.
     assert run.returncode == 0
-    with known_defect():
-        assert b"Traceback" not in run.stderr
+    assert b"Traceback" not in run.stderr
     assert _events(bad) == ["configuration-error"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="cli.main --detach reads stdin before its try, so undecodable input escapes the never-block guard (exit 1)",
-)
 def test_undecodable_stdin_on_the_detach_path_does_not_escape_main(tmp_path):
     """Without --detach, stdin is read inside main's handler and a decode error
     returns 0. With --detach, the hooks' mode, it is read before that handler,
@@ -194,8 +177,7 @@ def test_undecodable_stdin_on_the_detach_path_does_not_escape_main(tmp_path):
     run = _run_capture_cli(
         bad, b"see https://fixturehost.org/a \xff\xfe", PYTHONIOENCODING="utf-8:strict"
     )
-    with known_defect():
-        assert b"UnicodeDecodeError" not in run.stderr
+    assert b"UnicodeDecodeError" not in run.stderr
     assert run.returncode == 0
 
 
@@ -289,11 +271,6 @@ def _registry(path: Path, body: str) -> Path:
     return path
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="registry.resolve_pinned: a NUL installPath (ValueError) or deep nesting (RecursionError) escapes the (None, None) contract",
-)
 @pytest.mark.parametrize(
     "body",
     [
@@ -323,8 +300,7 @@ def test_a_registry_that_names_no_usable_path_is_unknown(tmp_path, body):
     assert resolve_pinned(own_root=None, registry_path=wrong_type) == (None, None)
 
     bad = _registry(tmp_path / "bad.json", body)
-    with known_defect(ValueError, RecursionError):
-        assert resolve_pinned(own_root=None, registry_path=bad) == (None, None)
+    assert resolve_pinned(own_root=None, registry_path=bad) == (None, None)
 
 
 def test_a_journal_line_that_is_not_an_object_is_skipped(tmp_path):

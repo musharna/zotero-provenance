@@ -407,11 +407,6 @@ def test_triage_of_a_deleted_item_fails_loudly_with_the_key(tmp_path, monkeypatc
     assert [e["detail"] for e in errors] == [f"ItemGone: item {key} no longer exists"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="cli.main dispatches triage on `if args.triage:`, so `--triage ''` runs a capture and exits 0",
-)
 def test_an_empty_triage_url_is_refused_not_run_as_a_capture(tmp_path, monkeypatch, capsys):
     """/triage with no argument expands to `--triage ""`.
 
@@ -433,8 +428,7 @@ def test_an_empty_triage_url_is_refused_not_run_as_a_capture(tmp_path, monkeypat
     monkeypatch.setattr("sys.stdin", io.StringIO(""))
     rc = cli.main(["--triage", ""])
     captures_after = len([e for e in _events(tmp_path) if "urls_seen" in e])
-    with known_defect():
-        assert (rc, captures_after) == (2, captures_before)
+    assert (rc, captures_after) == (2, captures_before)
 
 
 def test_worker_deadline_override_accepts_digits_and_ignores_junk(monkeypatch):
@@ -443,11 +437,6 @@ def test_worker_deadline_override_accepts_digits_and_ignores_junk(monkeypatch):
         assert cli._worker_deadline() == expected, raw
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="cli._worker_deadline guards int() with str.isdigit(), which accepts '²', so int() raises ValueError in the worker",
-)
 def test_worker_deadline_override_ignores_a_digit_that_is_not_decimal(monkeypatch):
     """`'²'.isdigit()` is True and `int('²')` raises. The call sits after the
     fork, outside every handler in main(), so the worker dies with a traceback
@@ -455,8 +444,7 @@ def test_worker_deadline_override_ignores_a_digit_that_is_not_decimal(monkeypatc
     monkeypatch.setenv("ZOTERO_CAPTURE_WORKER_DEADLINE_S", "45")
     assert cli._worker_deadline() == 45
     monkeypatch.setenv("ZOTERO_CAPTURE_WORKER_DEADLINE_S", "²")
-    with known_defect(ValueError):
-        assert cli._worker_deadline() == cli.WORKER_DEADLINE_S
+    assert cli._worker_deadline() == cli.WORKER_DEADLINE_S
 
 
 # --- capture_message: how each per-URL failure is classified ----------------
@@ -483,11 +471,6 @@ def test_a_refused_post_is_named_classified_and_queued(db):
     assert lookup_url(db, OTHER)["zotero_key"] in lib.items
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="capture.py enqueues a failed POST twice (issued branch, then ZoteroError branch): one failure counts 2 of RETRY_MAX_ATTEMPTS",
-)
 def test_one_failed_post_counts_one_retry_attempt(db):
     """Both handlers call enqueue_retry for the same failure; the second one
     finds the row and increments it. With RETRY_MAX_ATTEMPTS = 5 an entry is
@@ -499,8 +482,7 @@ def test_one_failed_post_counts_one_retry_attempt(db):
 
     assert result.urls_new == 1  # positive control: OTHER landed
     assert [e["url_canonical"] for e in retry_queue_entries(db)] == [URL]
-    with known_defect():
-        assert retry_queue_entries(db)[0]["attempts"] == 1
+    assert retry_queue_entries(db)[0]["attempts"] == 1
 
 
 @pytest.mark.xfail(
@@ -530,11 +512,6 @@ def test_a_timed_out_retag_is_queued_like_any_other_failed_write(db):
         ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="capture.py discards enqueue_retry's False on the issued-POST path, so a full queue drops a timed-out POST without 'retry_queue_full'",
-)
 def test_a_full_queue_is_reported_when_an_issued_post_times_out(db):
     """The ZoteroError branch checks enqueue_retry's result and reports overflow;
     the issued-POST branch (capture.py, `except BaseException`) throws it away.
@@ -556,8 +533,7 @@ def test_a_full_queue_is_reported_when_an_issued_post_times_out(db):
 
     assert result.urls_new == 1  # positive control: OTHER landed
     assert (result.errors[0].url, result.errors[0].message) == (URL, "timed out")
-    with known_defect():
-        assert [e.code for e in result.errors] == ["unexpected", "retry_queue_full"]
+    assert [e.code for e in result.errors] == ["unexpected", "retry_queue_full"]
 
 
 @pytest.mark.parametrize(

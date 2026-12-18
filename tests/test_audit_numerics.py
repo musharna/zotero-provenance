@@ -324,11 +324,6 @@ def _body_with_title_at(offset: int) -> bytes:
     return head + pad + b"-->" + b"<title>Real Title Here</title></head><body>"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="title_fetcher stores a title cut at MAX_BYTES when </title> lies past the cap",
-)
 def test_a_title_straddling_the_byte_cap_is_not_stored_as_a_fragment() -> None:
     """title_fetcher.py:403 vs :425. Whether the title is WHOLE is decided by
     searching the entire buffer, but the body parsed is `buffer[:MAX_BYTES]`.
@@ -346,8 +341,7 @@ def test_a_title_straddling_the_byte_cap_is_not_stored_as_a_fragment() -> None:
 
     straddling = _body_with_title_at(cap - 15) + b"word " * 20_000
     got = title_fetcher.fetch_title(url, client=_title_client(straddling))
-    with known_defect():
-        assert got in ("Real Title Here", url), got
+    assert got in ("Real Title Here", url), got
 
 
 # --- the host pacer ----------------------------------------------------------
@@ -602,36 +596,15 @@ def _arm(seconds: int) -> None:
         signal.alarm(previous)
 
 
-def _deadline_bug(raw: str, error: type[Exception], why: str, ident: str):
-    return pytest.param(
-        raw,
-        error,
-        id=ident,
-        marks=pytest.mark.xfail(strict=True, raises=KnownDefect, reason=why),
-    )
-
-
 @pytest.mark.parametrize(
     ("raw", "error"),
     [
-        _deadline_bug(
-            "²",
-            ValueError,
-            "cli._worker_deadline: '²'.isdigit() is True but int('²') raises",
-            "superscript-two",
-        ),
-        _deadline_bug(
-            "9" * 5000,
-            ValueError,
-            "cli._worker_deadline: int() refuses a 5000-digit override",
-            "5000-digits",
-        ),
-        _deadline_bug(
-            str(2**31),
-            OverflowError,
-            "cli._worker_deadline accepts 2**31, which signal.alarm refuses",
-            "2pow31",
-        ),
+        # '²'.isdigit() is True but int('²') raises.
+        pytest.param("²", ValueError, id="superscript-two"),
+        # int() refuses a 5000-digit value.
+        pytest.param("9" * 5000, ValueError, id="5000-digits"),
+        # int() takes 2**31; signal.alarm refuses it.
+        pytest.param(str(2**31), OverflowError, id="2pow31"),
     ],
 )
 def test_a_deadline_override_always_arms_a_real_alarm(
@@ -640,18 +613,18 @@ def test_a_deadline_override_always_arms_a_real_alarm(
     """cli.py:67 and :114. `raw.isdigit()` is True for '²' (int() refuses it),
     for 5000 nines (past CPython's 4300-digit int() limit), and for 2**31,
     which int() takes but `signal.alarm` refuses as too large for a C int. Each
-    raises in the DETACHED worker after the hook has already exited 0, so the
-    capture is lost with only a traceback in capture.log."""
+    raised `error` in the DETACHED worker after the hook had already exited 0,
+    so the capture was lost with only a traceback in capture.log. Each now
+    falls back to the 120 s default."""
     for good, expected in (("4", 4), ("", 120), ("0", 120), ("-3", 120), ("abc", 120)):
         monkeypatch.setenv("ZOTERO_CAPTURE_WORKER_DEADLINE_S", good)
         assert cli._worker_deadline() == expected
         _arm(cli._worker_deadline())
 
     monkeypatch.setenv("ZOTERO_CAPTURE_WORKER_DEADLINE_S", raw)
-    with known_defect(error):
-        deadline = cli._worker_deadline()
-        _arm(deadline)
-    assert deadline > 0
+    deadline = cli._worker_deadline()
+    _arm(deadline)
+    assert deadline == 120
 
 
 # --- stale-claim age ---------------------------------------------------------

@@ -664,26 +664,13 @@ def test_worker_deadline_override_and_fallbacks(monkeypatch):
         assert cli._worker_deadline() == expected, raw
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="cli.py:67 str.isdigit() accepts a superscript digit that int() rejects, so "
-    "ZOTERO_CAPTURE_WORKER_DEADLINE_S='²' raises ValueError instead of falling back to 120",
-)
 def test_worker_deadline_non_decimal_digit_falls_back(monkeypatch):
     monkeypatch.setenv("ZOTERO_CAPTURE_WORKER_DEADLINE_S", "abc")
     assert cli._worker_deadline() == 120
     monkeypatch.setenv("ZOTERO_CAPTURE_WORKER_DEADLINE_S", "²")
-    with known_defect(ValueError):
-        assert cli._worker_deadline() == 120
+    assert cli._worker_deadline() == 120
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="cli.py:67 an all-digit ZOTERO_CAPTURE_WORKER_DEADLINE_S past C int range is "
-    "returned unclamped; the worker's signal.alarm (cli.py:114) raises OverflowError",
-)
 def test_worker_deadline_is_always_armable(monkeypatch):
     """Arms the real alarm with what _worker_deadline returns, then disarms it."""
     previous = signal.signal(signal.SIGALRM, signal.SIG_IGN)
@@ -692,8 +679,7 @@ def test_worker_deadline_is_always_armable(monkeypatch):
         signal.alarm(cli._worker_deadline())
         assert signal.alarm(0) == 12
         monkeypatch.setenv("ZOTERO_CAPTURE_WORKER_DEADLINE_S", "99999999999")
-        with known_defect(OverflowError):
-            signal.alarm(cli._worker_deadline())
+        signal.alarm(cli._worker_deadline())
         assert signal.alarm(0) > 0
     finally:
         signal.alarm(0)
