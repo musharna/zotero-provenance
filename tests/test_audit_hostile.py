@@ -586,11 +586,6 @@ def _presented(title: str) -> list[str]:
     return extract_urls("Here is the report:\n\n" + report)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="delta._md_link: a title with a blank line or a block-starting line breaks out of its code span and is cited",
-)
 @pytest.mark.parametrize(
     "title",
     [
@@ -616,8 +611,7 @@ def test_a_report_title_cannot_break_out_of_its_code_span(title):
     assert _presented("``tricky` https://evil.fixturehost.org/x`") == []
     assert _presented("Paper\nhttps://evil.fixturehost.org/x") == []
 
-    with known_defect():
-        assert _presented(title) == []
+    assert _presented(title) == []
 
 
 @pytest.mark.xfail(
@@ -655,11 +649,6 @@ def test_a_password_in_a_cited_url_does_not_reach_the_library(tmp_db):
 # --- local queries and paths -------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="claims.search_claims interpolates the term into LIKE unescaped, so '%' and '_' are wildcards",
-)
 def test_a_claim_search_matches_its_term_literally(tmp_db):
     """`search_claims` promises claims whose text "contains `term`".
     `sqlite_cache._host_boundary` escapes LIKE metacharacters for exactly this
@@ -683,11 +672,10 @@ def test_a_claim_search_matches_its_term_literally(tmp_db):
     # Positive control: an ordinary term finds exactly its claim.
     assert [r["claim"] for r in search_claims(tmp_db, "dollars")] == ["it cost 50 dollars"]
 
-    with known_defect():
-        assert {t: [r["claim"] for r in search_claims(tmp_db, t)] for t in ("50%", "_")} == {
-            "50%": ["prices fell 50% in a year"],
-            "_": [],
-        }
+    assert {t: [r["claim"] for r in search_claims(tmp_db, t)] for t in ("50%", "_")} == {
+        "50%": ["prices fell 50% in a year"],
+        "_": [],
+    }
 
 
 def test_a_host_filter_does_not_widen_on_like_metacharacters(tmp_db):
@@ -726,12 +714,21 @@ def test_a_dot_dot_cwd_is_named_after_the_repo_it_resolves_into(tmp_path):
         assert derive_slug(f"{repo}/sub/../x", env=env) == "repo"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="github_visibility.repo_slug and snapshot.parent_url call urlsplit bare and raise on an unparseable authority",
+@pytest.mark.parametrize(
+    "func",
+    [
+        pytest.param(repo_slug, id="repo_slug"),
+        pytest.param(
+            parent_url,
+            id="parent_url",
+            marks=pytest.mark.xfail(
+                strict=True,
+                raises=KnownDefect,
+                reason="snapshot.parent_url calls urlsplit bare and raises on an unparseable authority",
+            ),
+        ),
+    ],
 )
-@pytest.mark.parametrize("func", [repo_slug, parent_url], ids=["repo_slug", "parent_url"])
 @pytest.mark.parametrize("url", ["https://[::1", "https://[0]/a/b"], ids=["unbalanced", "not-ipv6"])
 def test_url_helpers_answer_on_an_unparseable_authority(func, url):
     """Both document an answer for every URL (None for "names no repo" / "no
