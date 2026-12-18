@@ -1273,19 +1273,12 @@ def test_unknown_incident_id_exits_nonzero_and_changes_nothing(tmp_path: Path) -
     assert listed.stdout == "zotero-provenance: no open integrity incidents\n"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="scripts/zotero_capture/health_cli.py:7 docstring says it 'Exits 0 no matter what'; "
-    "`--ack <unknown>` exits 1 (as design.md requires) and a crash under __main__ exits 3",
-)
 def test_health_cli_docstring_exit_claim(tmp_path: Path) -> None:
     state = tmp_path / "state"
     state.mkdir()
     assert _health(state).returncode == 0  # control: the hook path does exit 0
     rc = _health(state, "--ack", "nosuch").returncode
-    with known_defect():
-        assert rc == 0 or "Exits 0 no matter what" not in health_cli.__doc__
+    assert rc == 0 or "Exits 0 no matter what" not in health_cli.__doc__
 
 
 def test_future_dated_records_are_a_clock_problem() -> None:
