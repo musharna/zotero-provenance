@@ -381,9 +381,78 @@ def capture_message(
 
         return resolve
 
+    def settle_failure(url: str, e: Exception, *, cut_off: bool) -> None:
+        """Record why one URL failed, and queue it when a drain can settle it.
+
+        The ONE place a per-URL failure is queued. The POST's own handler used to
+        queue a cut-off POST as well and re-raise, so a ZoteroError was queued
+        twice -- one failure counted as two of RETRY_MAX_ATTEMPTS -- while any
+        other cut-off overflowed the queue in silence, because only this handler
+        ever reported overflow.
+        """
+        if isinstance(e, ItemGone):
+            # A person trashed or deleted the item. The row now points at
+            # nothing, and leaving it there made every future citation of this
+            # URL repeat the same 404 forever — the source silently stopped
+            # being recorded, with no way to notice.
+            #
+            # The row is dropped rather than tombstoned, so the index says only
+            # what the library actually holds. The cost is honest and worth
+            # stating: citing that URL again recreates the item. Someone who
+            # wants a source gone for good should exclude its host, not rely on
+            # a deletion that capture is designed to undo.
+            logger.warning("item for %s is gone (%s); dropping the stale row", url, e)
+            drop_row(db_path, url)
+            result.errors.append(CaptureFailure(url=url, code="item_gone", message=str(e)))
+            return
+        if isinstance(e, ZoteroError):
+            logger.error("Zotero API error for %s: %s", url, e)
+            result.errors.append(CaptureFailure(url=url, code="zotero_error", message=str(e)))
+            error = str(e)
+        else:
+            logger.error("Unexpected error for %s: %s", url, e)
+            result.errors.append(CaptureFailure(url=url, code="unexpected", message=str(e)))
+            if not cut_off:
+                return
+            error = f"interrupted after the POST was issued: {e}"
+        # Queue it, because every other recovery path here needs the URL to
+        # be cited AGAIN: an unissued claim is released so a later run can
+        # retry, and an issued one is settled by _resolve_claim on the next
+        # citation. A source cited once, which fails once, was simply lost.
+        #
+        # The queue stores the inputs, not the write. A drain replays the
+        # URL through this same function, so it inherits the reservation and
+        # the claim resolution that already exist to answer "did that POST
+        # commit?" -- re-posting blind is how duplicates are made.
+        if not enqueue_retry(
+            db_path,
+            url_canonical=url,
+            project=project_slug,
+            context=context,
+            seen_date=today_iso,
+            error=error,
+            now=now.isoformat(),
+        ):
+            # Overflow is reported, never swallowed. Dropping it quietly
+            # would rebuild "logged and dropped" one level up, which is the
+            # behaviour this exists to replace.
+            result.errors.append(
+                CaptureFailure(
+                    url=url,
+                    code="retry_queue_full",
+                    message=(
+                        f"the retry queue is full ({RETRY_QUEUE_MAX} entries); "
+                        f"this URL was dropped. Drain it to make room."
+                    ),
+                )
+            )
+
     # Note: result.errors may include URLs already counted in urls_new/urls_recurring
     # (the Zotero call succeeded but the local SQLite write failed).
     for url in canonicals:
+        # Per URL: True once a POST for THIS url went out and failed, so its
+        # outcome is unknowable from here and only a drain can settle it.
+        cut_off = False
         try:
             existing = lookup_url(db_path, url)
             if existing is not None and not existing["zotero_key"]:
@@ -431,7 +500,7 @@ def capture_message(
                             tags=tags,
                             item_key=pending_key,
                         )
-                    except BaseException:
+                    except BaseException as exc:
                         # Release only while it is certain nothing was created.
                         # Once the request has gone out, a failure says nothing
                         # about whether Zotero committed it, and releasing then
@@ -439,15 +508,23 @@ def capture_message(
                         # _resolve_claim settles it later by asking Zotero.
                         if not issued:
                             release_url(db_path, url, pending_key=pending_key)
-                        else:
+                        elif isinstance(exc, Exception):
                             # The POST went out and was cut off. The claim
                             # stands (Zotero may have committed it), but
                             # nothing would ever revisit it: _resolve_claim
                             # runs only when the URL is cited AGAIN, and two
                             # live rows sat that way for five and six days.
-                            # Queue it, so a drain replays it through the
-                            # reservation and settles it by asking Zotero.
-                            enqueue_retry(
+                            # settle_failure queues it, so a drain replays it
+                            # through the reservation and settles it by
+                            # asking Zotero. Queued THERE, not also here.
+                            cut_off = True
+                        else:
+                            # Killed mid-POST (HookTerminated). This is not an
+                            # Exception, so settle_failure never sees it, and
+                            # this is the only place it can be queued.
+                            # The result is unwinding, so overflow can only
+                            # be logged.
+                            if not enqueue_retry(
                                 db_path,
                                 url_canonical=url,
                                 project=project_slug,
@@ -455,9 +532,29 @@ def capture_message(
                                 seen_date=today_iso,
                                 error="interrupted after the POST was issued",
                                 now=now.isoformat(),
-                            )
+                            ):
+                                logger.error(
+                                    "the retry queue is full (%d entries); %s was "
+                                    "interrupted after its POST and was dropped",
+                                    RETRY_QUEUE_MAX,
+                                    url,
+                                )
                         raise
-                    if not set_zotero_key(db_path, url, key, pending_key=pending_key):
+                    if set_zotero_key(db_path, url, key, pending_key=pending_key):
+                        # Another session may have queued its own sighting
+                        # against this claim while the POST was in flight.
+                        # Nothing else will ever come back for it: the
+                        # recurring branch only runs on a LATER citation, and a
+                        # URL cited once, simultaneously, by two sessions would
+                        # silently lose one session's record.
+                        #
+                        # Only while the claim is still ours. Once it is lost,
+                        # the queued tags belong to whichever claim the row now
+                        # holds; flushing them here wrote them onto the orphan
+                        # and CLEARED them, so the item the index points at
+                        # never received them.
+                        _flush_pending(db_path, url, key, zotero)
+                    else:
                         # set_zotero_key is a compare-and-swap and its result
                         # was thrown away. It returns False exactly when the
                         # claim is no longer ours -- taken over, or the row
@@ -480,12 +577,6 @@ def capture_message(
                                 message=(f"item {key} exists in Zotero but no index row claims it"),
                             )
                         )
-                    # Another session may have queued its own sighting against
-                    # this claim while the POST was in flight. Nothing else will
-                    # ever come back for it: the recurring branch only runs on a
-                    # LATER citation, and a URL cited once, simultaneously, by
-                    # two sessions would silently lose one session's record.
-                    _flush_pending(db_path, url, key, zotero)
                     result.urls_new += 1
                     continue
                 existing = lookup_url(db_path, url)
@@ -522,55 +613,21 @@ def capture_message(
             clear_pending_tags(db_path, url, queued)
             result.urls_recurring += 1
             update_last_seen(db_path, url, today)
-        except ItemGone as e:
-            # A person trashed or deleted the item. The row now points at
-            # nothing, and leaving it there made every future citation of this
-            # URL repeat the same 404 forever — the source silently stopped
-            # being recorded, with no way to notice.
-            #
-            # The row is dropped rather than tombstoned, so the index says only
-            # what the library actually holds. The cost is honest and worth
-            # stating: citing that URL again recreates the item. Someone who
-            # wants a source gone for good should exclude its host, not rely on
-            # a deletion that capture is designed to undo.
-            logger.warning("item for %s is gone (%s); dropping the stale row", url, e)
-            drop_row(db_path, url)
-            result.errors.append(CaptureFailure(url=url, code="item_gone", message=str(e)))
-        except ZoteroError as e:
-            logger.error("Zotero API error for %s: %s", url, e)
-            result.errors.append(CaptureFailure(url=url, code="zotero_error", message=str(e)))
-            # Queue it, because every other recovery path here needs the URL to
-            # be cited AGAIN: an unissued claim is released so a later run can
-            # retry, and an issued one is settled by _resolve_claim on the next
-            # citation. A source cited once, which fails once, was simply lost.
-            #
-            # The queue stores the inputs, not the write. A drain replays the
-            # URL through this same function, so it inherits the reservation and
-            # the claim resolution that already exist to answer "did that POST
-            # commit?" -- re-posting blind is how duplicates are made.
-            if not enqueue_retry(
-                db_path,
-                url_canonical=url,
-                project=project_slug,
-                context=context,
-                seen_date=today_iso,
-                error=str(e),
-                now=now.isoformat(),
-            ):
-                # Overflow is reported, never swallowed. Dropping it quietly
-                # would rebuild "logged and dropped" one level up, which is the
-                # behaviour this exists to replace.
+        except Exception as e:
+            try:
+                settle_failure(url, e, cut_off=cut_off)
+            except Exception as fault:
+                # Recording a failure writes to the index too (the retry queue,
+                # the row a gone item leaves behind), and it can fail the same
+                # way: a locked or full disk. Raised from inside an `except`,
+                # that left the loop -- every URL after this one was skipped,
+                # and run_capture wrote no log line for the run at all.
+                logger.error("could not record the failure for %s: %s", url, fault)
                 result.errors.append(
                     CaptureFailure(
                         url=url,
-                        code="retry_queue_full",
-                        message=(
-                            f"the retry queue is full ({RETRY_QUEUE_MAX} entries); "
-                            f"this URL was dropped. Drain it to make room."
-                        ),
+                        code="unexpected",
+                        message=f"recording {type(e).__name__} failed: {fault}",
                     )
                 )
-        except Exception as e:
-            logger.error("Unexpected error for %s: %s", url, e)
-            result.errors.append(CaptureFailure(url=url, code="unexpected", message=str(e)))
     return result
