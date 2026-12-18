@@ -179,12 +179,6 @@ def _chmod_audit(event: str, args: tuple) -> None:
 sys.addaudithook(_chmod_audit)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="write_secrets() writes the API key with the umask's default mode (0644) "
-    "and only then chmods it 0600, so the key is world-readable in between",
-)
 def test_the_secrets_file_is_never_readable_by_others_while_it_holds_the_key(tmp_path) -> None:
     """zotero_setup.py:112-119: `path.write_text(...)` then `path.chmod(0o600)`.
 
@@ -243,12 +237,6 @@ def _github_api(seen: list[tuple[str, str, str | None]]):
     return handler
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="repo_slug() accepts '..' as an owner, so corroboration asks GitHub's "
-    "/user endpoint with the token and reports a non-repository URL as VISIBLE",
-)
 def test_a_dot_segment_url_is_not_corroborated_as_an_existing_repository() -> None:
     """github_visibility.py:48 `_NAME = r"[A-Za-z0-9_.-]+"` matches `.` and `..`.
 
