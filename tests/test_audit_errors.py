@@ -952,11 +952,6 @@ def test_a_junk_health_window_falls_back_to_the_default(monkeypatch):
 
 
 @pytest.mark.parametrize("raw", ["inf", "nan"])
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="health_cli._window catches only ValueError from float(); 'inf'/'nan' parse, then timedelta() raises and the SessionStart check crashes",
-)
 def test_a_non_finite_health_window_does_not_crash_the_check(tmp_path, monkeypatch, raw):
     """The module promises "Exits 0 no matter what". `inf` is what someone types
     to mean "never age out"; it raises OverflowError, and `nan` raises
@@ -966,9 +961,8 @@ def test_a_non_finite_health_window_does_not_crash_the_check(tmp_path, monkeypat
     monkeypatch.setenv("ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS", "abc")
     assert health_cli.main([]) == 0  # positive control: junk falls back
     monkeypatch.setenv("ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS", raw)
-    # inf raises OverflowError from timedelta(), nan raises ValueError.
-    with known_defect(OverflowError, ValueError):
-        assert health_cli.main([]) == 0
+    # inf raised OverflowError from timedelta(), nan raised ValueError.
+    assert health_cli.main([]) == 0
 
 
 # --- the index ----------------------------------------------------------------
