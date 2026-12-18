@@ -611,6 +611,29 @@ unfixed module by a test before anything was changed.
 - **`--limit` past 2^63-1 raised `sqlite3.IntegrityError`** ("datatype
   mismatch"); it is now a `ValueError`, like a negative limit.
 
+### One bad value replaced the whole health report with "the check itself failed"
+
+The hook turns any crash of the health check into that one sentence, so each of
+these hid every real warning beside it. All reproduced before anything changed.
+
+- **One malformed capture record broke every session start, `--ack` included.**
+  The log is replayed into the incident ledger at each start. A record whose
+  `url` was an object or list raised `ProgrammingError`, and one holding a lone
+  surrogate (what the capture writer emits for an install path that is not
+  UTF-8) raised `UnicodeEncodeError`. Such fields are now stored as escaped
+  text under a stable id, and the record still opens its incident.
+- **A log message the terminal could not encode crashed the report.** Warnings
+  quote error messages and URLs from the log; one lone surrogate, or a non-ASCII
+  URL on an ASCII locale, raised at `print`. Unencodable characters are now
+  printed as backslash escapes.
+- **`ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS=nan`, `inf` or a value past ~17 million
+  hours raised.** `abc` already meant the default; `nan` now does too, and any
+  wider value means a 2,000-year window, which already covers every record.
+- **`--ack good <non-UTF-8 bytes>` raised and acknowledged nothing.** The bytes
+  are now reported as an unknown id (exit 1) and the valid id is acknowledged.
+- **`--list-incidents --limit` past 2^63 raised** (SQLite reads it as REAL). It
+  now lists everything.
+
 ### `github_visibility`: a dead link "corroborated" by the token's own account
 
 All reproduced against `github_visibility.py` as it stood on 0.66.0.

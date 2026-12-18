@@ -4,14 +4,22 @@ Deliberately does NOT load credentials. Health is a question about the log and
 the plugin registry, and requiring a working config would make the check go
 quiet in some of the cases it exists to report.
 
-Exits 0 no matter what: this runs from a SessionStart hook, and a health check
-that can break a session start is a worse bug than the ones it looks for.
+A report exits 0 whatever it finds: this runs from a SessionStart hook, and a
+health check that can break a session start is a worse bug than the ones it
+looks for. It is not "exits 0 no matter what", which this line used to claim: a
+check that cannot read its evidence exits non-zero, `--ack` naming an id that
+is not open exits 1, and the hook turns any non-zero exit into one sentence.
+That makes a crash the most expensive outcome here -- it replaces EVERY warning
+with "the check itself failed" -- so one bad value (an environment variable, a
+log record, an argv id) must cost only itself.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import json
+import math
 import os
 import sys
 from datetime import datetime, timedelta
@@ -34,6 +42,10 @@ from zotero_capture.sqlite_cache import retry_queue_depth
 
 ACK_FILE = "health-acknowledged"
 DEFAULT_WINDOW_HOURS = 24.0
+# The widest window that still works: evaluate() computes `now - window`, and a
+# datetime cannot go below year 1. Two thousand years from any present date
+# stays above it. Wider asks mean "everything", which this already is.
+MAX_WINDOW = timedelta(days=365 * 2000)
 
 
 def _own_root() -> Path | None:
@@ -61,12 +73,52 @@ def _installed() -> tuple[str | None, datetime | None]:
 
 
 def _window() -> timedelta:
+    """How far back operational faults are reported. Never raises.
+
+    An unparseable value already meant the default. A value float() accepts
+    but a timedelta cannot hold did not: `nan` raised ValueError, and `inf`,
+    `1e300` or anything past `now - window` reaching year 1 raised
+    OverflowError -- so a typo in an environment variable replaced the whole
+    report with "the health check itself failed". NaN is no number, so it is
+    unparseable; anything too wide is "everything", which MAX_WINDOW already is.
+    """
     raw = os.environ.get("ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS")
     try:
         hours = float(raw) if raw else DEFAULT_WINDOW_HOURS
     except ValueError:
         hours = DEFAULT_WINDOW_HOURS
-    return timedelta(hours=max(hours, 0.0))
+    if math.isnan(hours):
+        hours = DEFAULT_WINDOW_HOURS
+    if hours <= 0.0:
+        return timedelta(0)
+    if hours >= MAX_WINDOW / timedelta(hours=1):
+        return MAX_WINDOW
+    return timedelta(hours=hours)
+
+
+def _text(value: str) -> str:
+    """`value` as text SQLite and a UTF-8 stream can hold; identity on valid text.
+
+    The log is JSON, and JSON's `\\udcXX` decodes to a lone surrogate -- which is
+    exactly what the CLI's own writer emits for a path that was not UTF-8 on
+    disk (surrogateescape). SQLite binds str as UTF-8 and raised on it. Escaping
+    rather than dropping keeps it readable, and keeps it STABLE, so a replayed
+    record still lands on the row it opened the first time.
+    """
+    return value.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _say(text: str, *, file=None) -> None:
+    """print(), but text the stream cannot encode is escaped, never raised.
+
+    Warnings quote log content -- an error message, a url -- that this program
+    did not write. With a strict stdout a lone surrogate there, or a non-ASCII
+    url on an ASCII locale, raised UnicodeEncodeError at print(): the one bad
+    record replaced every warning beside it.
+    """
+    stream = sys.stdout if file is None else file
+    encoding = getattr(stream, "encoding", None) or "utf-8"
+    print(text.encode(encoding, "backslashreplace").decode(encoding), file=stream)
 
 
 def _acknowledged(state: Path) -> frozenset[str]:
@@ -170,20 +222,30 @@ def _migrate_legacy(state: Path, ledger: Path, pinned: str | None) -> None:
         # the WRITER's journal survived: a root with any ledger row wrote its
         # own; a root with none is imported from the log, under the same pure
         # key the capture would have used, so a replay lands on the same row.
+        #
+        # Every field comes from a record this code did not write, so each is
+        # made storable before it is bound: an object or list `url` raised
+        # ProgrammingError and a lone surrogate raised UnicodeEncodeError, and
+        # because the log is replayed at every start, that one record took down
+        # every start -- `--ack` included -- for good.
         journalled = roots_recorded(ledger)
         for item in found:
-            rid = str(item["id"])
+            rid = _text(str(item["id"]))
+            root = _text(item["root"])
             if rid.startswith("legacy:"):
                 key = rid
-            elif item["root"] in journalled:
+            elif root in journalled:
                 continue
             else:
                 key = mutation_id(rid, None)
+            url = item.get("url")
+            if url is not None and not isinstance(url, str):
+                url = json.dumps(url, sort_keys=True, default=str)
             open_incident(
                 ledger,
                 incident_id=key,
-                url=item.get("url"),
-                root=item["root"],
+                url=None if url is None else _text(url),
+                root=root,
                 pinned_root=pinned,
                 kind=item["kind"],
                 ts=item["ts"],
@@ -203,32 +265,39 @@ def main(argv: list[str] | None = None) -> int:
     if args.list_incidents:
         total = count_open(ledger)
         if not total:
-            print("zotero-provenance: no open integrity incidents")
+            _say("zotero-provenance: no open integrity incidents")
             return 0
-        shown = open_incidents(ledger, limit=max(args.limit, 1))
+        # Never more than there are: SQLite reads a LIMIT past int64 as REAL
+        # and refused it ("datatype mismatch"), so asking for all of them with
+        # a big number was a traceback.
+        shown = open_incidents(ledger, limit=min(max(args.limit, 1), total))
         for item in shown:
-            print(
+            _say(
                 f"{item['incident_id']}  {item['opened_at']}  "
                 f"{item['kind']:<10} {item['root']}  {item.get('url') or ''}"
             )
         if total > len(shown):
-            print(f"... {total - len(shown)} more (use --limit to show them)")
+            _say(f"... {total - len(shown)} more (use --limit to show them)")
         return 0
 
     if args.ack_all:
         n = acknowledge_all(ledger, now=stamp)
-        print(f"zotero-provenance: resolved {n} incident(s)")
+        _say(f"zotero-provenance: resolved {n} incident(s)")
         return 0
 
     if args.ack:
-        resolved = acknowledge(ledger, list(args.ack), now=stamp)
+        # argv bytes that are not UTF-8 arrive as lone surrogates, which no
+        # incident id contains and SQLite cannot bind: passing one raised, and
+        # rolled back the valid ids beside it. It is simply not an open id.
+        named = [i for i in args.ack if _text(i) == i]
+        resolved = acknowledge(ledger, named, now=stamp)
         unknown = [i for i in args.ack if i not in resolved]
         for i in resolved:
-            print(f"zotero-provenance: resolved {i}")
+            _say(f"zotero-provenance: resolved {i}")
         for i in unknown:
             # An unknown id used to be appended to a file and reported as
             # success, leaving the real incident open behind a typo.
-            print(f"zotero-provenance: no open incident with id {i}", file=sys.stderr)
+            _say(f"zotero-provenance: no open incident with id {i}", file=sys.stderr)
         return 0 if resolved and not unknown else 1
 
     with _log_lines(state) as lines:
@@ -265,9 +334,9 @@ def main(argv: list[str] | None = None) -> int:
     if not warnings:
         return 0
 
-    print("zotero-provenance: capture faults were recorded")
+    _say("zotero-provenance: capture faults were recorded")
     for warning in warnings:
-        print(f"  - {warning}")
+        _say(f"  - {warning}")
     return 0
 
 
