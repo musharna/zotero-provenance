@@ -699,9 +699,11 @@ these hid every real warning beside it. All reproduced before anything changed.
   quote error messages and URLs from the log; one lone surrogate, or a non-ASCII
   URL on an ASCII locale, raised at `print`. Unencodable characters are now
   printed as backslash escapes.
-- **`ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS=nan`, `inf` or a value past ~17 million
-  hours raised.** `abc` already meant the default; `nan` now does too, and any
-  wider value means a 2,000-year window, which already covers every record.
+- **`ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS=nan`, `inf` or a value past what a
+  timedelta can hold (~24 billion hours) raised.** `abc` already meant the
+  default; `nan` now does too, and any wider value means the widest window there
+  is, which already covers every record. A window that fits but reaches past the
+  calendar is reported as the length you set.
 - **`--ack good <non-UTF-8 bytes>` raised and acknowledged nothing.** The bytes
   are now reported as an unknown id (exit 1) and the valid id is acknowledged.
 - **`--list-incidents --limit` past 2^63 raised** (SQLite reads it as REAL). It
