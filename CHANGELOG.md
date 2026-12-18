@@ -110,6 +110,12 @@ fell on punctuation linkify then trimmed). A bare URL that runs past the bound
 is now refused rather than cut, whichever linkify version is installed; the
 same URL written as a markdown link or an `<autolink>` is still taken whole.
 
+### `verify_dois.py` left its index connection open
+
+It read the index under `with sqlite3.connect(...)`, which ends a transaction
+but does not close the connection, so the connection lived on until the garbage
+collector reached it. It is now closed when the read ends.
+
 ### `/source-delta` could re-capture its own report, or print none at all
 
 All four reproduced on 0.66.0 before anything was changed.
