@@ -424,14 +424,6 @@ def _run_health_shim(state: Path, mode: str, locpath: Path | None):
 
 @LINUX_ONLY
 @pytest.mark.parametrize("mode", _mode_params())
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="health_cli.py:270 prints warnings containing U+2014 to a locale-encoded "
-    "stdout: under an ASCII or Latin-1 locale the first warning raises "
-    "UnicodeEncodeError and the SessionStart hook reports only 'the health check "
-    "itself failed'",
-)
 def test_health_check_prints_its_warnings_under_a_non_utf8_locale(tmp_path, mode, request):
     # Positive control: the hook's own entry point under UTF-8 prints the warning.
     good = _run_health_shim(_health_state(tmp_path, "utf8"), "utf8", None)
@@ -440,11 +432,10 @@ def test_health_check_prints_its_warnings_under_a_non_utf8_locale(tmp_path, mode
     assert "  - 1 refusal(s) recorded in the last 24 hours (hook-terminated; newest " in out
 
     bad = _run_health_shim(_health_state(tmp_path, mode), mode, _locpath_for(mode, request))
-    with known_defect():
-        assert bad.returncode == 0, bad.stderr.decode("utf-8", "replace")[-300:]
-        assert b"  - 1 refusal(s) recorded in the last 24 hours (hook-terminated; newest " in (
-            bad.stdout
-        )
+    assert bad.returncode == 0, bad.stderr.decode("utf-8", "replace")[-300:]
+    assert b"  - 1 refusal(s) recorded in the last 24 hours (hook-terminated; newest " in (
+        bad.stdout
+    )
 
 
 # --------------------------------------------------------------------------
@@ -544,25 +535,13 @@ def _run_health(tmp_path: Path, name: str, window: str) -> subprocess.CompletedP
     )
 
 
-def _window_bug(raw: str):
-    return pytest.param(
-        raw,
-        id=raw,
-        marks=pytest.mark.xfail(
-            strict=True,
-            raises=KnownDefect,
-            reason="health_cli.py:69 builds timedelta(hours=...) from the env var unchecked: "
-            "'inf' and 'nan' raise in timedelta, so the SessionStart health check exits 3 "
-            "with a traceback instead of reporting",
-        ),
-    )
-
-
 @pytest.mark.parametrize(
     "window",
     [
-        _window_bug("inf"),
-        _window_bug("nan"),
+        # health_cli built timedelta(hours=...) from these unchecked and exited 3
+        # with a traceback instead of reporting.
+        pytest.param("inf", id="inf"),
+        pytest.param("nan", id="nan"),
         # Overflowed `now - window` in 0.66.0 (found by this audit); master's
         # health._cutoff now clamps it, so it is a plain regression case.
         pytest.param("1e8", id="1e8"),
@@ -575,8 +554,7 @@ def test_health_window_env_var_cannot_crash_the_checker(tmp_path, window):
     assert "1 refusal(s) recorded in the last 24 hours (" in good.stdout
 
     bad = _run_health(tmp_path, "bad", window)
-    with known_defect():
-        assert bad.returncode == 0, bad.stderr[-400:]
+    assert bad.returncode == 0, bad.stderr[-400:]
     assert "1 refusal(s) recorded in the last " in bad.stdout
 
 
