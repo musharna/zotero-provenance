@@ -4,13 +4,12 @@ Test-only. Every Zotero and network call is mocked (httpx.MockTransport behind
 the production client builders, with the SSRF guard's DNS seam injected), and no
 real library is touched.
 
-A test marked `xfail(strict=True, raises=AssertionError)` reproduces a defect
-that is present today. Its positive control is written with `pytest.fail`, which
-raises `Failed`, not `AssertionError`: if the legitimate path ever breaks, the
-test is reported as a real failure instead of being absorbed into the expected
-one. Only the defect assertion is a bare `assert`, so the xfail can only be
-satisfied by the stated reason. When the defect is fixed the test XPASSes,
-strict turns that red, and the marker comes off.
+A test marked `xfail(strict=True, raises=KnownDefect)` reproduces a defect
+that is present today. Only the defect assertion runs inside `known_defect()`,
+which re-raises its failure as KnownDefect; a positive control that breaks
+raises anything else and is reported as a real failure instead of being
+absorbed into the expected one (test_xfail_discipline.py). When the defect is
+fixed the test XPASSes, strict turns that red, and the marker comes off.
 """
 
 from __future__ import annotations
@@ -28,6 +27,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from conftest import KnownDefect, known_defect
 from zotero_capture import title_fetcher
 from zotero_capture.cli import run_capture
 from zotero_capture.doi_gate import run_ghostcite
@@ -82,7 +82,7 @@ class _FakeZotero:
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="canonicalize() keeps URL userinfo, so a password or token in a cited URL "
     "is POSTed to the synced Zotero library and stored in the local index",
 )
@@ -143,7 +143,8 @@ def test_a_credential_in_a_cited_url_never_leaves_the_machine(tmp_path) -> None:
         "index": [u for u in stored if secret in u],
         "capture_log": [line for line in log_text.splitlines() if secret in line],
     }
-    assert leaks == {"zotero_request": [], "index": [], "capture_log": []}
+    with known_defect():
+        assert leaks == {"zotero_request": [], "index": [], "capture_log": []}
 
 
 # --------------------------------------------------------------------------
@@ -271,7 +272,7 @@ def test_a_dot_segment_url_is_not_corroborated_as_an_existing_repository() -> No
 
 @pytest.mark.xfail(
     strict=True,
-    raises=AssertionError,
+    raises=KnownDefect,
     reason="_github_title() puts unvalidated path segments into the API URL, so a "
     "cited https://github.com/../user sends GITHUB_TOKEN to api.github.com/user",
 )
@@ -302,7 +303,8 @@ def test_the_title_fetcher_sends_the_github_token_only_to_a_repository_endpoint(
     credentialed = sorted(
         path for host, path, auth in seen if host == "api.github.com" and auth is not None
     )
-    assert [p for p in credentialed if not p.startswith("/repos/")] == []
+    with known_defect():
+        assert [p for p in credentialed if not p.startswith("/repos/")] == []
 
 
 # --------------------------------------------------------------------------
