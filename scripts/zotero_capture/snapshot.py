@@ -51,8 +51,10 @@ from .url_processing import (
     HEAD_SNIFF_BYTES,
     document_disowns,
     is_vcs_requirement,
+    split_url,
     unbalanced_brackets,
 )
+from .zotero_client import ZoteroError
 from .sqlite_cache import (
     rows_needing_hash,
     rows_with_hash,
@@ -379,12 +381,13 @@ def _sketch_values(sketch: str) -> set[int] | None:
     if not sketch:
         return None
     parts = sketch.split(",")
-    if any(len(part) != 16 for part in parts):
+    # The shape `sketch_of` writes, checked whole. `int(part, 16)` alone is not
+    # a parser for it: it accepts a `0x` prefix, a sign, surrounding
+    # whitespace, `_` separators and non-ASCII digits, so a corrupt part read
+    # as a number and a sketch nobody wrote produced a similarity.
+    if any(len(part) != 16 or not set(part) <= _HEX_DIGITS for part in parts):
         return None
-    try:
-        return {int(part, 16) for part in parts}
-    except ValueError:
-        return None
+    return {int(part, 16) for part in parts}
 
 
 def stable_similarity(stored: str, fresh: str) -> float | None:
@@ -571,7 +574,13 @@ def hash_page(url: str, *, client: httpx.Client, max_bytes: int = HASH_MAX_BYTES
 
     `resp.url` is read BEFORE `raise_for_status`, so the address is in hand on
     every path out of here rather than only the successful one.
+
+    A negative `max_bytes` raises ValueError before any request is sent. It
+    used to slice from the END of the first chunk and record a digest of most
+    of it as covering `-1` bytes: a scope that no span of the document has.
     """
+    if max_bytes < 0:
+        raise ValueError(f"max_bytes must be >= 0, got {max_bytes}")
     digest = hashlib.sha256()
     units = _ChunkDigester()
     head = bytearray()
@@ -786,6 +795,10 @@ class SnapshotResult:
     internal_errors: int = 0
     internal_error_urls: list[str] = field(default_factory=list)
     stamp_refused: int = 0
+    # The page was read but Zotero ERRORED on the stamp (not a refusal: the
+    # item did not move, the API failed). Nothing was indexed, so it retries.
+    stamp_failed: int = 0
+    stamp_failed_urls: list[str] = field(default_factory=list)
     by_outcome: dict[str, int] = field(default_factory=dict)
     # A page that does not read the same way twice. Counting these as CHANGED
     # was reporting our own measurement noise as provenance drift.
@@ -873,6 +886,20 @@ class VerifyResult:
     unverified_remaining: int = 0
 
 
+def _host_of(url: str) -> str:
+    """The `netloc` a stored URL names, or "" when its authority cannot be parsed.
+
+    These URLs come from the index, not from us, and bare `urlsplit` RAISES on
+    `https://[::1` -- the string the library once stored for every IPv6
+    citation. Raised out of the pacer, it reached the "bug of ours" arm before
+    httpx could say `InvalidURL`, so the row was logged as our fault on every
+    pass instead of being recorded `malformed` once. No authority means no host
+    to be polite to, and no request will be sent to one.
+    """
+    parts = split_url(url)
+    return parts.netloc if parts is not None else ""
+
+
 class _HostPacer:
     """A minimum interval between two requests to the SAME host.
 
@@ -907,7 +934,7 @@ class _HostPacer:
     def interval_for(self, url: str) -> float:
         """The current interval for this host: the base plus anything it has
         asked for. Exposed so a report can say why a run slowed down."""
-        return self._sleep_s + self._penalty.get(urlsplit(url).netloc, 0.0)
+        return self._sleep_s + self._penalty.get(_host_of(url), 0.0)
 
     def penalise(self, url: str, retry_after: float | None = None) -> None:
         """This host told us to slow down.
@@ -918,7 +945,7 @@ class _HostPacer:
         refusing keeps getting more room. Capped, because an unbounded penalty
         on a corpus with 818 rows from one host is indistinguishable from a hang.
         """
-        host = urlsplit(url).netloc
+        host = _host_of(url)
         if not host:
             return
         if retry_after is not None:
@@ -936,7 +963,7 @@ class _HostPacer:
         memory of the refusal, so a host that throttles intermittently does not
         get sprinted at again the moment one request succeeds.
         """
-        host = urlsplit(url).netloc
+        host = _host_of(url)
         current = self._penalty.get(host)
         if not current:
             return
@@ -947,9 +974,11 @@ class _HostPacer:
             self._penalty[host] = nxt
 
     def wait(self, url: str) -> None:
-        host = urlsplit(url).netloc
+        host = _host_of(url)
         interval = self._sleep_s + self._penalty.get(host, 0.0)
-        if not interval:
+        if not interval or not host:
+            # No authority, no host to space requests to: every such URL would
+            # otherwise share the one key "" and wait on each other for nothing.
             return
         previous = self._last.get(host)
         if previous is not None:
@@ -1104,7 +1133,9 @@ def snapshot(
             ):
                 outcome = NOT_VISIBLE
             result.by_outcome[outcome] = result.by_outcome.get(outcome, 0) + 1
-            host = urlsplit(answered_by).netloc
+            # `_host_of`, not bare `urlsplit`: an `InvalidURL` answers with the
+            # requested string, and this line runs outside any handler.
+            host = _host_of(answered_by)
             if host:
                 # A refusal is something the host DID; an absence is something
                 # about the citation. Same host, opposite findings, opposite
@@ -1142,7 +1173,24 @@ def snapshot(
         # refused stamp would leave the index claiming a hash that appears
         # nowhere in the library, and the next pass would skip the row for
         # having one.
-        if not zotero.record_content_hash(row["zotero_key"], digest, expect_url=url):
+        #
+        # A stamp that RAISES is scoped to its row, as `backfill` and `prune`
+        # already scope theirs. It used to escape the loop: one 412 from an
+        # item edited mid-run ended a multi-hour pass and lost its report. The
+        # row keeps no hash either way, so the next pass retries it.
+        try:
+            stamped = zotero.record_content_hash(row["zotero_key"], digest, expect_url=url)
+        except Exception as e:
+            if isinstance(e, (ZoteroError, httpx.HTTPError)):
+                logger.warning("could not stamp %s: %s", url, e)
+                result.stamp_failed += 1
+                result.stamp_failed_urls.append(url)
+            else:
+                logger.exception("bug while stamping %s; recording nothing", url)
+                result.internal_errors += 1
+                result.internal_error_urls.append(url)
+            continue
+        if not stamped:
             result.stamp_refused += 1
             result.stamp_refused_urls.append(url)
             continue
@@ -1467,6 +1515,10 @@ def format_snapshot_report(result: SnapshotResult, *, dry_run: bool) -> list[str
         for url in result.partial_urls
     ]
     lines += [f"  stamp refused: {url}  (item moved)" for url in result.stamp_refused_urls]
+    lines += [
+        f"  stamp failed: {url}  (Zotero error; retried next pass)"
+        for url in result.stamp_failed_urls
+    ]
     lines.append(f"examined      : {result.examined}")
     lines.append(f"hashed        : {result.hashed}")
     lines.append(f"unreachable   : {result.unreachable}")
@@ -1474,6 +1526,8 @@ def format_snapshot_report(result: SnapshotResult, *, dry_run: bool) -> list[str
     if result.internal_errors:
         lines.append(f"OUR BUGS      : {result.internal_errors}  (nothing recorded)")
     lines.append(f"stamp refused : {result.stamp_refused}")
+    if result.stamp_failed:
+        lines.append(f"stamp failed  : {result.stamp_failed}")
     # "unreachable: 1285" hides that most of it was a closed door rather than a
     # dead citation. The split is the whole point of recording an outcome.
     failures = {k: v for k, v in result.by_outcome.items() if k != OK}
