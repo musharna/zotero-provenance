@@ -203,17 +203,29 @@ def test_a_replay_that_saw_no_url_is_not_recovered(db: Path) -> None:
     assert A in _attempts(db)
 
 
-def test_a_url_that_has_since_become_excluded_is_still_dropped(db: Path, zotero) -> None:
+def test_a_url_that_has_since_become_excluded_is_dropped_not_reported_recovered(
+    db: Path, zotero
+) -> None:
     """Documented in scripts/drain_queue.py: an excluded URL is dropped rather
-    than forced in. The index check must not turn that into a permanent entry."""
+    than forced in. The index check must not turn that into a permanent entry,
+    and the report must not call it recovered: nothing was written for it."""
     excluded = "http://localhost/x"
     _enqueue(db, excluded)
+    _enqueue(db, A, first=1)
 
     result = drain(db, replay=_real_replay(db, zotero))
 
-    zotero.post_webpage_item.assert_not_called()
-    assert result.recovered_urls == [excluded]
+    # Positive control in the same pass: the ordinary entry is written and recovered.
+    assert [c.kwargs["url_canonical"] for c in zotero.post_webpage_item.call_args_list] == [A]
+    assert result.recovered_urls == [A]
+    # The excluded one is dequeued, under an outcome of its own.
+    assert result.dropped_urls == [excluded]
+    assert (result.recovered, result.dropped, result.still_failing) == (1, 1, 0)
     assert retry_queue_depth(db) == 0
+    report = format_drain_report(result, dry_run=False)
+    assert f"  recovered: {excluded}" not in report
+    assert f"  dropped: {excluded}  (now excluded; nothing written)" in report
+    assert "dropped       : 1" in report
 
 
 # --- the attempt bound holds for every kind of failure ------------------------
@@ -315,7 +327,7 @@ def test_a_failing_entry_dequeued_during_the_pass_is_not_resurrected(db: Path) -
 # hypothesis is not a dev dependency here, so the invariants run over a seeded
 # table of mixed queues rather than a generated one.
 
-KINDS = ("clean", "error", "deferred", "refused", "raises", "unseen", "abandon")
+KINDS = ("clean", "error", "deferred", "refused", "raises", "unseen", "abandon", "excluded")
 
 
 def _scripted_replay(db: Path, kinds: dict[str, str], calls: list[str]):
@@ -336,6 +348,12 @@ def _scripted_replay(db: Path, kinds: dict[str, str], calls: list[str]):
             return SimpleNamespace(errors=[], urls_deferred=[url], refused=None)
         if kind == "refused":
             return SimpleNamespace(errors=[], urls_deferred=[], refused="stale")
+        if kind == "excluded":
+            # What capture returns for a URL the rules now refuse: no error,
+            # nothing written, the URL counted as excluded and not as seen.
+            return SimpleNamespace(
+                errors=[], urls_deferred=[], refused=None, urls_seen=0, urls_excluded=1
+            )
         return SimpleNamespace(errors=[], urls_deferred=[], refused=None)  # unseen
 
     return replay
@@ -396,10 +414,16 @@ def _check_drain(db: Path, kinds: list[str], limit: int | None) -> None:
     examined = order if limit is None else order[:limit]
     after = _attempts(db)
     # Every examined URL lands under exactly one outcome, and the counts agree.
-    buckets = result.recovered_urls + result.still_failing_urls + result.abandoned_urls
+    buckets = (
+        result.recovered_urls
+        + result.dropped_urls
+        + result.still_failing_urls
+        + result.abandoned_urls
+    )
     assert sorted(buckets) == sorted(examined)
     assert result.examined == len(examined)
     assert result.recovered == len(result.recovered_urls)
+    assert result.dropped == len(result.dropped_urls)
     assert result.still_failing == len(result.still_failing_urls)
     assert result.abandoned == len(result.abandoned_urls)
     assert result.would_retry == 0
@@ -414,6 +438,10 @@ def _check_drain(db: Path, kinds: list[str], limit: int | None) -> None:
             assert lookup_url(db, url)["zotero_key"]
         elif kind == "abandon":
             assert url in result.abandoned_urls and url not in after
+        elif kind == "excluded":
+            # Dropped on purpose, and never reported as a recovery.
+            assert url in result.dropped_urls and url not in after
+            assert lookup_url(db, url) is None
         else:
             # Nothing that wrote no item for this URL is ever dequeued.
             assert url in result.still_failing_urls and url in after

@@ -423,6 +423,29 @@ was changed (`tests/test_capture_failure_bookkeeping.py`).
   tags queued for the claim's successor were written onto the orphan item and
   cleared from the queue. They are now left for the item the index points at.
 
+### `snapshot`: one bad row no longer ends the pass or records the wrong thing
+
+Found by a correctness review of `snapshot.py`. All four reproduced on the
+unfixed code (`tests/test_snapshot_correctness.py`, 16 cases, each seen failing).
+
+- **A Zotero error on one stamp ended the whole snapshot pass.** A 412 from an
+  item edited mid-run, a 5xx, or a timeout raised out of the loop, so every row
+  after it went unread and the report was never printed. It is now scoped to the
+  row, as `backfill` and `prune` already do: counted and listed as `stamp
+  failed`, with no hash indexed, so the next pass retries it. An exception that
+  is not a Zotero or HTTP error is still counted as OUR bug, not as Zotero's.
+- **A stored `https://[::1` was logged as our bug on every pass.** The host
+  pacer split it with bare `urlsplit`, which raises before httpx can call it an
+  invalid URL. It is now recorded `malformed` once, in both `snapshot` and
+  `--verify`, and the pass does not ask about it again.
+- **A corrupt stored sketch was read as numbers.** `int(part, 16)` accepts
+  `0x`, a sign, whitespace, `_` and non-ASCII digits, so a sketch nobody wrote
+  produced a similarity. Any part that is not 16 lowercase hex digits now makes
+  the sketch unreadable, which leaves the row `unstable` and concludes nothing.
+- **`--max-bytes` below zero hashed most of the first chunk and recorded it as
+  covering `-1` bytes.** `hash_page` now refuses a negative cap before sending
+  anything; each row is counted as our error and nothing is written.
+
 ### Five inputs the fuzzer found raised instead of answering (#53)
 
 All five reproduced on 0.66.0 before anything was changed.
@@ -919,6 +942,32 @@ fail there and a positive control beside it.
 - **A redirect notice was stored as a title.** A 3xx that httpx did not follow
   (no Location) was read like a page, so "Object moved" became the cited work's
   title. Only a 2xx is read now.
+
+### `drain_queue` replayed without the index identity, and could write a different URL
+
+Both reproduced on 0.66.0 against a fake Zotero client before anything was
+changed (`tests/test_drain_queue_script.py`). A refused replay is kept queued,
+uncounted, by `drain()` itself ("`drain_queue` reported sources as recovered
+that nothing had written", above), so the script no longer checks for
+refusals on its own.
+
+- **The drain skipped the index-identity check the hook makes.** It replayed
+  without the library and collection, so a drain under a reconfigured
+  collection wrote queued URLs into it unchecked: the split the identity
+  binding exists to stop. It now passes the same identity `cli.py` does.
+- **Some queued URLs were replayed as a different URL.** The queue holds
+  canonical URLs, and dropping a fragment can leave a character that bare-text
+  extraction trims: `https://host/a:#x` is queued as `https://host/a:`, and
+  the bare replay read it back as `https://host/a` and wrote that to Zotero on
+  every drain. The replay message is now one that extracts to exactly the
+  queued URL (bare, then `<url>`, then `"url"`); a URL no such message gives
+  back is never written, stays queued as still failing, and counts an attempt
+  like any other failed retry.
+- **A URL excluded since it was queued was reported `recovered`.** The drain
+  drops it on purpose (it must not force in a source the rules now refuse), but
+  nothing was written for it, and the report counted it as a recovery. It is now
+  listed as `dropped: <url>  (now excluded; nothing written)` with its own count,
+  printed only when there is one. Found by the CI review of #105.
 
 ## 0.66.0 — 2026-11-15
 

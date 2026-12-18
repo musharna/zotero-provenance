@@ -382,7 +382,10 @@ def _run_drain(monkeypatch, tmp_path: Path, db: Path, library: FakeLibrary) -> l
     # The real one attaches a handler to the package logger for the rest of the
     # process, which test_cli_logging then sees. Not what is under test here.
     monkeypatch.setattr(drain_queue, "configure_cli_logging", lambda: None)
-    monkeypatch.setattr(drain_queue, "load_config", lambda: SimpleNamespace(db_path=db))
+    # Every field drain_queue reads from a real Config: the index, and the
+    # identity it binds that index to before a replay may write.
+    config = SimpleNamespace(db_path=db, library_type="user", library_id="1", collection_key="COLL")
+    monkeypatch.setattr(drain_queue, "load_config", lambda: config)
     monkeypatch.setattr(drain_queue, "build_client", lambda config, timeout: library.client())
     monkeypatch.setattr(drain_queue, "build_fetch_client", lambda timeout: nullcontext(None))
     monkeypatch.setattr(drain_queue, "fetch_title", lambda url, client=None: f"Title of {url}")
@@ -409,22 +412,10 @@ def _enqueue(db: Path, url: str) -> None:
         "Release notes are at [v2](https://fixturehost.org/notes/v2) today.",
         pytest.param(
             "Release notes are at [v1](https://fixturehost.org/notes/v1.) today.",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="drain replays the queued key as prose, which trims its trailing '.': "
-                "a different URL is POSTed and the queued one is never written",
-            ),
             id="trailing-period",
         ),
         pytest.param(
             "See [json](https://github.com/python/cpython/blob/main/Lib/json/__init__.py).",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="drain replays the queued key as prose, where `__init__` is emphasis: "
-                "the parent directory is POSTed and the queued URL is never written",
-            ),
             id="emphasis-in-path",
         ),
     ],
@@ -446,12 +437,13 @@ def test_drain_recovers_exactly_the_url_capture_queued(monkeypatch, tmp_path, db
     assert control not in remaining
 
     # The queued URL, and no other, is what reaches Zotero, and only then does
-    # the entry leave the queue. (Since d47b832 drain no longer dequeues a URL
-    # whose replay filed something else; the replay itself still does.)
-    with known_defect():
-        assert sorted(library.posted_urls) == sorted([control, queued])
-        assert lookup_url(db, queued) is not None
-        assert remaining == []
+    # the entry leave the queue. The replay used to put the key to capture as
+    # bare prose, which trimmed a trailing '.' or read `__init__` as emphasis,
+    # and POSTed that other URL; drain_queue.replay_message now frames the key
+    # so it reads back exactly.
+    assert sorted(library.posted_urls) == sorted([control, queued])
+    assert lookup_url(db, queued) is not None
+    assert remaining == []
 
 
 # --- 6. the claim stored is the sentence that cited THAT url ---------------
