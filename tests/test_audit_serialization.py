@@ -136,12 +136,6 @@ def test_operation_journal_skips_a_torn_tail_and_reports_the_open_run(tmp_path):
     assert len(read_events(db)) == 3 + 3  # prune: start/step/end; repair: start/2 steps
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AttributeError,
-    reason="opjournal.unfinished_operations calls .get on every parsed line, so one "
-    "valid-JSON non-object line raises instead of being skipped",
-)
 def test_operation_journal_reader_survives_a_non_object_line(tmp_path):
     db = tmp_path / "url_index.db"
     ops = OperationJournal(db, "repair")
@@ -250,12 +244,6 @@ _STALE_WRITE = {
 }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=OverflowError,
-    reason="health._wrote catches TypeError/ValueError from int() but not OverflowError, "
-    "so a counter that JSON-parses to inf (1e999, Infinity) raises out of incidents()",
-)
 def test_an_overflowing_write_counter_is_unreadable_not_a_crash():
     good = json.dumps(_STALE_WRITE) + "\n"
     # Positive control: a well-formed stale write is one incident, exactly.
@@ -281,12 +269,6 @@ def _run_checker(state: Path) -> subprocess.CompletedProcess:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="a capture.log line with urls_new 1e999 crashes the SessionStart health "
-    "checker (OverflowError traceback, exit 1) instead of exit 0 with its warnings",
-)
 def test_health_checker_survives_an_overflowing_counter_in_the_log(tmp_path):
     state = tmp_path / "state"
     state.mkdir()
@@ -307,12 +289,6 @@ def test_health_checker_survives_an_overflowing_counter_in_the_log(tmp_path):
     assert "1 open integrity incident(s) [stale]" in dirty.stdout
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="a valid-JSON non-object line in url_index.db.operations.jsonl crashes the "
-    "SessionStart health checker (AttributeError traceback, exit 1)",
-)
 def test_health_checker_survives_a_non_object_journal_line(tmp_path):
     state = tmp_path / "state"
     state.mkdir()
@@ -637,12 +613,6 @@ def test_content_hash_keeps_other_extra_lines_byte_for_byte():
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="ZoteroClient.record_content_hash splits `extra` with str.splitlines(), which "
-    "also splits on U+2028 and form feed, and rejoins with \\n -- rewriting the user's note",
-)
 def test_content_hash_does_not_rewrite_unicode_line_separators_in_extra():
     digest = "cd" * 32
     # Positive control: "\n"-separated notes are preserved.
@@ -763,12 +733,6 @@ def test_zotero_item_json_buckets_by_its_seen_tags():
     assert extract_urls(report.split("\n", 1)[1]) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="delta._code_span does not survive a blank line: a title containing '\\n\\n' "
-    "ends the list item, so the title's URL and the item's own URL become citations",
-)
 def test_a_title_with_a_blank_line_stays_inside_its_code_span():
     def report_for(title: str) -> str:
         item = {
