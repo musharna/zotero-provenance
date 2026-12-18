@@ -729,33 +729,19 @@ def _health_main(monkeypatch, tmp_path, window: str) -> int:
     return health_cli.main([])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="health_cli.py:66-69 float() accepts 'nan'; max(nan, 0.0) is nan and "
-    "timedelta(hours=nan) raises ValueError, so the health check crashes (exit 3)",
-)
 def test_health_window_nan_falls_back_instead_of_crashing(monkeypatch, tmp_path, capsys):
     assert _health_main(monkeypatch, tmp_path, "abc") == 0
     assert capsys.readouterr().out == ""
-    with known_defect(ValueError):
-        assert _health_main(monkeypatch, tmp_path, "nan") == 0
+    assert _health_main(monkeypatch, tmp_path, "nan") == 0
     monkeypatch.setenv("ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS", "nan")
     assert health_cli._window() == timedelta(hours=24)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="health_cli.py:66-69 'inf' or '1e300' parses as a float that timedelta cannot "
-    "hold; OverflowError crashes the health check instead of a usable window",
-)
 @pytest.mark.parametrize("raw", ["inf", "1e300"])
 def test_health_window_out_of_range_does_not_crash(monkeypatch, tmp_path, capsys, raw):
     assert _health_main(monkeypatch, tmp_path, "48") == 0
     assert capsys.readouterr().out == ""
-    with known_defect(OverflowError):
-        assert _health_main(monkeypatch, tmp_path, raw) == 0
+    assert _health_main(monkeypatch, tmp_path, raw) == 0
     assert math.isfinite(health_cli._window().total_seconds())
 
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from .url_processing import NO_CAPTURE_MARKER
@@ -12,6 +12,10 @@ from .url_processing import NO_CAPTURE_MARKER
 SEEN_RE = re.compile(r"^seen:(\d{4}-\d{2}-\d{2})\Z")
 
 BACKTICK_RUN_RE = re.compile(r"`+")
+
+# CommonMark's three line endings. Inside a code span a renderer shows each as a
+# space; left in the text, one can end the paragraph and with it the span.
+LINE_ENDING_RE = re.compile(r"\r\n|\r|\n")
 
 BUCKET_KEYS = (
     "new",
@@ -81,10 +85,13 @@ def _md_link(item: dict[str, Any]) -> str:
     either: escaping the brackets of a title like "[here](http://…)" still
     leaves the URL sitting in prose. Only marking it as a literal does.
     """
-    return (
-        f"**{_code_span(item['data'].get('title') or item['data']['url'])}**"
-        f" — {_code_span(item['data']['url'])}"
-    )
+    data = item["data"]
+    url = data.get("url") or ""
+    # Not every item that carries a context tag has a url: a note has none, and
+    # one such item used to raise KeyError and cost the user the whole report.
+    shown = data.get("title") or url or item.get("key") or "(untitled)"
+    where = _code_span(url) if url else "no URL"
+    return f"**{_code_span(shown)}** — {where}"
 
 
 def _code_span(text: str) -> str:
@@ -93,11 +100,21 @@ def _code_span(text: str) -> str:
     Backslash escapes do not apply inside a code span, so a backtick in the text
     cannot be escaped — CommonMark's answer is a longer delimiter than any run
     within, plus a space of padding when the text itself starts or ends with a
-    backtick (the renderer strips one such space from each end).
+    backtick (the renderer strips one such space from each end). The same
+    padding keeps a text that starts AND ends with a space from losing them.
+
+    A code span cannot hold a line ending safely: a blank line ends the
+    paragraph, and a line starting `#`, `>` or `-` interrupts it, either of which
+    leaves the opening fence unmatched and the rest of the report as prose. A
+    renderer shows a line ending inside a span as a space, so that is what the
+    text gets.
     """
+    text = LINE_ENDING_RE.sub(" ", text)
     longest = max((len(m.group(0)) for m in BACKTICK_RUN_RE.finditer(text)), default=0)
     fence = "`" * (longest + 1)
-    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    ticked = text.startswith("`") or text.endswith("`")
+    spaced = text.startswith(" ") and text.endswith(" ") and text.strip(" ") != ""
+    pad = " " if ticked or spaced else ""
     return f"{fence}{pad}{text}{pad}{fence}"
 
 
@@ -109,7 +126,18 @@ def emit_markdown(
     since_days: int,
 ) -> str:
     buckets = bucket_items(items, run_started=run_started)
-    prior_runs = sorted({d for item in items for d in seen_dates(item) if d < run_started})
+    # The same cutoff source_delta filters items by. A window wider than the
+    # calendar reaches back to its start instead of raising OverflowError.
+    span = min(max(since_days, 0), (run_started - date.min).days)
+    cutoff = run_started - timedelta(days=span)
+    prior_runs = sorted(
+        {d for item in items for d in seen_dates(item) if cutoff <= d < run_started}
+    )
+
+    def history(item: dict[str, Any]) -> list[date]:
+        """Sightings as of this run. A later `seen:` tag (a report re-run with an
+        earlier --run-started) is not part of it; bucketing already ignores it."""
+        return [d for d in seen_dates(item) if d <= run_started]
 
     lines = [
         NO_CAPTURE_MARKER,
@@ -136,30 +164,28 @@ def emit_markdown(
         "Persisting",
         "persisting",
         lambda i: (
-            f"{_md_link(i)} — seen {len(seen_dates(i))}× "
-            f"({', '.join(d.isoformat() for d in seen_dates(i))})"
+            f"{_md_link(i)} — seen {len(history(i))}× "
+            f"({', '.join(d.isoformat() for d in history(i))})"
         ),
     )
     section(
         "Recurring (untriaged)",
         "recurring_untriaged",
         lambda i: (
-            f"{_md_link(i)} — seen {len(seen_dates(i))}× over "
-            f"{(seen_dates(i)[-1] - seen_dates(i)[0]).days} days; "
+            f"{_md_link(i)} — seen {len(history(i))}× over "
+            f"{(history(i)[-1] - history(i)[0]).days} days; "
             "consider `/triage` if no further action is expected"
         ),
     )
     section(
         "Recurring (triaged — informational)",
         "recurring_triaged",
-        lambda i: f"{_md_link(i)} — seen {len(seen_dates(i))}× (triaged)",
+        lambda i: f"{_md_link(i)} — seen {len(history(i))}× (triaged)",
     )
     section(
         "Dropped since last run",
         "dropped",
-        lambda i: (
-            f"{_md_link(i)} — last seen {seen_dates(i)[-1].isoformat()}, not surfaced this run"
-        ),
+        lambda i: f"{_md_link(i)} — last seen {history(i)[-1].isoformat()}, not surfaced this run",
     )
 
     if all(not v for v in buckets.values()):

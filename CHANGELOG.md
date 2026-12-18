@@ -99,6 +99,28 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### `/source-delta` could re-capture its own report, or print none at all
+
+All four reproduced on 0.66.0 before anything was changed.
+
+- **A line ending in a title re-captured the report.** A code span cannot cross
+  a blank line, and a line starting `#`, `>` or `-` interrupts the paragraph, so
+  a title holding one left its span unclosed and every URL after it in the
+  report as prose, which the Stop hook read back as fresh citations: the hole
+  the code spans exist to close. Line endings in a title or URL are now shown as
+  the spaces a renderer would show, and a title that starts and ends with a
+  space keeps them.
+- **One item with no `url` cost the whole report.** A note, or any item tagged
+  by hand, carries the context tag and no `url`, and `emit_markdown` raised
+  `KeyError`. Such an item is now listed by its title or key, marked "no URL".
+- **A report re-run with `--run-started` quoted sightings after the run.** A
+  dropped source read "last seen" a date after the run it was dropped from, and
+  "seen N×" and the recurring span counted later sightings too. They now stop at
+  the run, as the buckets always did.
+- **"Prior runs in window" listed runs outside the window.** An item is kept if
+  any sighting is in the window, and its older sightings were counted as runs in
+  it. The header now counts only `run_started - since` onwards.
+
 ### A claim filed under the wrong sentence, or not filed at all
 
 Each was reproduced on 0.66.0 by a test in `tests/test_claims_edges.py` before
@@ -140,10 +162,12 @@ anything was changed. Only `claims.py` changed.
 
 All four reproduced on 0.66.0 against a mocked Zotero before anything was changed.
 
-- **`--sleep -1`, `nan` or `inf` crashed after the first write.** The value went
-  straight to `time.sleep`, which raised only once the first item had been
+- **`--sleep -1`, `nan`, `inf` or `1e10` crashed after the first write.** The value
+  went straight to `time.sleep`, which raised only once the first item had been
   repaired (or, with `--prune`, trashed), so the run died with a traceback and no
-  report. `--sleep` must now be a finite number >= 0 and is checked at parse time.
+  report. `--sleep` is now checked at parse time: from 0 up to
+  `threading.TIMEOUT_MAX` (about 9.2e9 s on 64-bit platforms), since `time.sleep`
+  overflows on a finite delay past that, not only on `inf`.
 - **`--prune --host X` swept every host.** `prune` has no host filter, so the
   scope was dropped in silence on the one path that trashes items. The
   combination is now a usage error (exit 2).
@@ -363,6 +387,101 @@ All five reproduced on 0.66.0 before anything was changed.
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
 
+### `show_claims.py` printed what it was handed, and created what it was asked to read
+
+All reproduced before anything was changed; `tests/test_show_claims.py` is the
+first test that ever executed this script (0% coverage before, 98% after).
+
+- **A stored claim could drive the auditor's terminal.** A claim is the sentence
+  around a URL as written, and the capture path keeps control characters, so a
+  message quoting coloured terminal output, or a page carrying an OSC 52
+  clipboard write, replayed that sequence when the claims were listed. Control
+  characters and bidi overrides are now printed escaped (`\x1b[31m`), and only
+  at the terminal: the stored claim is unchanged.
+- **One claim the terminal could not encode ended the listing**, including the
+  `[…]` marker on every truncated claim on a latin-1 terminal. That character is
+  now escaped and the listing continues.
+- **`--search` reported its page size as the total.** "5 claim(s) matching" was
+  printed for 8 matches; a cut listing now says more match. A `--limit` larger
+  than SQLite's integer raised `OverflowError`; it now means all of them, as a
+  negative limit already did.
+- **`--url` matched only the exact canonical spelling.** The URL as cited, with
+  a capitalised host, a trailing slash, a fragment or a tracking parameter,
+  reported "no claims recorded" for a source that has them. The exact spelling is
+  still tried first, then its canonical form. The module's own usage example
+  (`--url doi.org/10.1`) could never match anything and now shows a full URL.
+- **The tool documented as read-only created an empty index** (and its
+  directories) wherever the configuration pointed, then reported "Nothing
+  recorded yet", so a mistyped state directory looked like an empty index. A
+  missing index is now reported with its path and not created; the exit status
+  is unchanged.
+- **Missing credentials and a non-UTF-8 argument were tracebacks.** They are a
+  message (exit 1) and a usage error (exit 2).
+
+### `repair_urls` printed the stored URLs it lists raw, so a row could rewrite the plan
+
+Both reproduced on 0.66.0 before anything was changed.
+
+- **A row's terminal escapes reached the terminal.** The rows this tool lists are
+  the damaged ones, and the damage includes the escapes the old tokenizer
+  swallowed. A row ending `\r\x1b[2K` erased its own line of the dry run and
+  printed whatever followed it, and a bidi override reordered the line, so the
+  plan a person reviews before `--apply` could hide a step or show one that is
+  not there. Non-printable characters are now shown as their Python escapes
+  (`\x1b`, `\r`, `‮`); printable text, non-ASCII included, is printed as
+  stored.
+- **One URL the output encoding could not hold ended the listing.** Under a
+  non-UTF-8 stdout (a redirect under a Latin-1 locale, a Windows code page),
+  `print` raised `UnicodeEncodeError` at the first such row and every row after
+  it went unlisted. Such a character is now shown as its escape and the run
+  continues.
+
+### Wrong answers from `url_processing`, each reproduced first
+
+A correctness review of one module. Every case below returned the wrong answer
+on the code before this change, in a test that now holds it.
+
+- **A bare IPv6 URL still decided where it ended with a character class.** The
+  module header records why linkify decides that for every other URL, and every
+  corruption it lists survived in the IPv6 branch: an ideographic or thin space
+  let the next word in, a curly, angle or corner closing quote was stored as
+  part of the address, and a template brace or an unbalanced `(` was cut at
+  instead of refused. The IPv6 host is now stood in for by a plain name of the
+  same length, so linkify decides that extent too. Bare URLs now come out in
+  document order; the IPv6 ones used to come first.
+- **`https://en.wikipedia.org./wiki/X` in prose was stored as
+  `https://en.wikipedia.org`**: linkify ends a match at a fully qualified
+  host's root dot, and the site's front page resolves to a real title. Such a
+  URL is now captured whole.
+- **One trailing dot walked a URL past every exclusion rule.** `localhost.`,
+  `box.tailnet.ts.net.`, `fixture.test.`, `fonts.googleapis.com.`,
+  `127.0.0.1.` and `prometheus.:9090` are the fully qualified spellings of
+  names capture refuses, and each was captured. `is_excluded` now compares the
+  host without its root dot. **`prune` and `retire --policy` will now select
+  existing library rows written this way**; their dry runs name every row.
+- **A raw HTML anchor's href was misread three ways**: `data-href` was taken
+  for the href, an apostrophe ended a double-quoted value (the
+  `People's_Republic_of_China` → `People` truncation, back again through a
+  second door), and `&amp;` was stored literally instead of decoded, so the same
+  link written as an anchor and as markdown were two different rows. References
+  are decoded by markdown-it's rule, which needs the `;`: `&region=us` in an
+  href is a query field, not `®ion=us`.
+- **`site_of` cut an IP address down to its last two octets,** so
+  `192.168.5.1` and `10.3.5.1` (or `[::ffff:192.168.5.1]` and
+  `[::ffff:10.3.5.1]`) were one site, and a `<base>` naming the other address
+  was not reported. An IP literal is now its own site.
+- **An IPv4-mapped IPv6 address was judged differently by Python version.**
+  Before CPython 3.11.10 every `::ffff:a.b.c.d` counted as private, so
+  `::ffff:8.8.8.8` was excluded on one interpreter and kept on another. It is
+  now judged by its IPv4 half on every version.
+- **A `<base>` inside a comment, a script, a stylesheet or a `<template>` (or a
+  `<basefont>`) was read as the document's own,** with the same false refusal.
+  The scan now steps over those, and it is linear on a hostile head: the old
+  pattern took 3.5 s on 64 KB of unclosed `<base` tags. A `>` inside a quoted
+  attribute value no longer ends the tag.
+- **`…/A.)` was trimmed to `…/A.`**: sentence punctuation and the paren rule ran
+  once each, so whichever ran second left the other's character behind.
+
 ### A `seen:` tag with a trailing newline counted as a sighting
 
 The new `no-dollar-anchored-match` hook (musharna/repo-template#70) flagged
@@ -565,28 +684,30 @@ unfixed module by a test before anything was changed.
 - **`--limit` past 2^63-1 raised `sqlite3.IntegrityError`** ("datatype
   mismatch"); it is now a `ValueError`, like a negative limit.
 
-### `github_visibility`: a dead link "corroborated" by the token's own account
+### One bad value replaced the whole health report with "the check itself failed"
 
-All reproduced against `github_visibility.py` as it stood on 0.66.0.
+The hook turns any crash of the health check into that one sentence, so each of
+these hid every real warning beside it. All reproduced before anything changed.
 
-- **`github.com/../user` was asked as a repository.** "." and ".." passed the
-  name pattern, and httpx resolves them as path segments, so the request went to
-  `api.github.com/user` (the token's own account, which answers 200) and a dead
-  link was downgraded to `not_visible`. Names are now checked as names (no dot
-  segments, GitHub's 39/100-character caps) both where a URL is read and where
-  the request is built.
-- **`repo_slug` raised on `https://[::1`.** It called `urlsplit` bare; it now
-  goes through the shared `split_url` and answers None, for every caller, not
-  only the one `corroborate_github` now guards.
-- **A name longer than GitHub allows raised `httpx.InvalidURL`** ("URL too
-  long"), which is not an `httpx.HTTPError` and so escaped the "could not ask"
-  handling above. Owners over 39 and repositories over 100 characters name
-  nothing and are not asked about.
-- **A token that could not be sent crashed instead of meaning "no token".**
-  A non-ASCII `GITHUB_TOKEN` (a pasted zero-width space) raised UnicodeEncodeError
-  on the first request, and `gh` output that was not UTF-8 raised from
-  `read_token`. Both now read as no token, with a warning that names the source
-  and never the value; a bad `GITHUB_TOKEN` is not swapped for `gh`'s login.
+- **One malformed capture record broke every session start, `--ack` included.**
+  The log is replayed into the incident ledger at each start. A record whose
+  `url` was an object or list raised `ProgrammingError`, and one holding a lone
+  surrogate (what the capture writer emits for an install path that is not
+  UTF-8) raised `UnicodeEncodeError`. Such fields are now stored as escaped
+  text under a stable id, and the record still opens its incident.
+- **A log message the terminal could not encode crashed the report.** Warnings
+  quote error messages and URLs from the log; one lone surrogate, or a non-ASCII
+  URL on an ASCII locale, raised at `print`. Unencodable characters are now
+  printed as backslash escapes.
+- **`ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS=nan`, `inf` or a value past what a
+  timedelta can hold (~24 billion hours) raised.** `abc` already meant the
+  default; `nan` now does too, and any wider value means the widest window there
+  is, which already covers every record. A window that fits but reaches past the
+  calendar is reported as the length you set.
+- **`--ack good <non-UTF-8 bytes>` raised and acknowledged nothing.** The bytes
+  are now reported as an unknown id (exit 1) and the valid id is acknowledged.
+- **`--list-incidents --limit` past 2^63 raised** (SQLite reads it as REAL). It
+  now lists everything.
 
 ### `snapshot_pages.py`: three arguments it could not honour, and a probe the pacer never saw
 
@@ -685,6 +806,29 @@ Each reproduced against a mocked Zotero before anything was changed
   was split with `splitlines()` and rejoined with `\n`, so a note with a CRLF
   ending, a form feed or U+2028 came back changed. It is now split on `\n`
   alone and every other line is returned as it was.
+
+### `github_visibility`: a dead link "corroborated" by the token's own account
+
+All reproduced against `github_visibility.py` as it stood on 0.66.0.
+
+- **`github.com/../user` was asked as a repository.** "." and ".." passed the
+  name pattern, and httpx resolves them as path segments, so the request went to
+  `api.github.com/user` (the token's own account, which answers 200) and a dead
+  link was downgraded to `not_visible`. Names are now checked as names (no dot
+  segments, GitHub's 39/100-character caps) both where a URL is read and where
+  the request is built.
+- **`repo_slug` raised on `https://[::1`.** It called `urlsplit` bare; it now
+  goes through the shared `split_url` and answers None, for every caller, not
+  only the one `corroborate_github` now guards.
+- **A name longer than GitHub allows raised `httpx.InvalidURL`** ("URL too
+  long"), which is not an `httpx.HTTPError` and so escaped the "could not ask"
+  handling above. Owners over 39 and repositories over 100 characters name
+  nothing and are not asked about.
+- **A token that could not be sent crashed instead of meaning "no token".**
+  A non-ASCII `GITHUB_TOKEN` (a pasted zero-width space) raised UnicodeEncodeError
+  on the first request, and `gh` output that was not UTF-8 raised from
+  `read_token`. Both now read as no token, with a warning that names the source
+  and never the value; a bad `GITHUB_TOKEN` is not swapped for `gh`'s login.
 
 ## 0.66.0 — 2026-11-15
 

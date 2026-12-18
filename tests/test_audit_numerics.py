@@ -568,32 +568,10 @@ def health_state(tmp_path, monkeypatch):
     return tmp_path
 
 
-@pytest.mark.parametrize(
-    ("raw", "error"),
-    [
-        pytest.param(
-            "nan",
-            ValueError,
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="health_cli._window passes NaN to timedelta and crashes the health check",
-            ),
-        ),
-        pytest.param(
-            "inf",
-            OverflowError,
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="health_cli._window passes inf to timedelta and crashes the health check",
-            ),
-        ),
-        pytest.param("1e10", OverflowError),
-    ],
-)
+# Each raised from main before its fix: nan ValueError, inf and 1e10 OverflowError.
+@pytest.mark.parametrize("raw", ["nan", "inf", "1e10"])
 def test_an_out_of_range_health_window_does_not_crash_the_check(
-    raw: str, error: type[Exception], health_state, monkeypatch, capsys
+    raw: str, health_state, monkeypatch, capsys
 ) -> None:
     """health_cli.py:66-69 and health.py:274. `_window` guards only `float()`;
     the values it then hands on can still raise. NaN survives `max(nan, 0.0)`
@@ -608,8 +586,7 @@ def test_an_out_of_range_health_window_does_not_crash_the_check(
     assert "1 refusal(s) recorded in the last 24 hours" in capsys.readouterr().out
 
     monkeypatch.setenv("ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS", raw)
-    with known_defect(error):
-        assert health_cli.main([]) == 0
+    assert health_cli.main([]) == 0
     assert "1 refusal(s) recorded" in capsys.readouterr().out
 
 

@@ -238,14 +238,10 @@ def test_source_delta_cli_golden(monkeypatch, tmp_path, capsys):
     assert "https://old.example/z" not in out
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="source_delta: 'Prior runs in window' lists sightings older than --since",
-)
 def test_source_delta_header_counts_only_runs_inside_the_window(monkeypatch, tmp_path, capsys):
-    """scripts/source_delta.py:54 keeps an item if ANY sighting is in the window, then
-    emit_markdown (delta.py:112) lists EVERY prior sighting of it in the header."""
+    """scripts/source_delta.py keeps an item if ANY sighting is in the window, and
+    emit_markdown used to list EVERY prior sighting of it in the header. It now
+    applies the same `run_started - since` cutoff (PR #87)."""
     item = _item("X", "https://x.example/a", "X", ["seen:2026-01-10", "seen:2026-12-15"])
     rc, out, _ = _run_source_delta(
         monkeypatch, tmp_path, capsys, [item], "--since", "90d", "--run-started", "2026-12-15"
@@ -253,8 +249,7 @@ def test_source_delta_header_counts_only_runs_inside_the_window(monkeypatch, tmp
     assert rc == 0
     assert "`https://x.example/a`" in out  # control: the item seen today is reported
     # 2026-01-10 is 339 days before the run, far outside a 90-day window.
-    with known_defect():
-        assert "**Prior runs in window:** 0 (none)" in out, out
+    assert "**Prior runs in window:** 0 (none)" in out, out
 
 
 # -------------------------------------------------------------------------- prune
