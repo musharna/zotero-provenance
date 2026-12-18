@@ -283,29 +283,19 @@ def test_one_byte_over_the_cap_is_cut_at_the_cap_whatever_the_chunking(pieces: i
     assert units is not None and sum(u.nbytes for u in units) == 300
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="hash_page uses a negative max_bytes as a negative slice index: covers_bytes<0",
-)
 def test_a_negative_cap_is_refused_rather_than_used_as_a_slice_from_the_end() -> None:
-    """snapshot.py:594-601. `--max-bytes -5` reaches here unvalidated from
-    scripts/snapshot_pages.py. `chunk[: max_bytes - read]` is `chunk[:-5]`, so the
-    digest covers the body minus its last five bytes while `covers_bytes` is
-    recorded as -5 and `complete` as False: a span no byte count can have."""
+    """`--max-bytes -5` reaches hash_page unvalidated from scripts/snapshot_pages.py.
+    `chunk[: max_bytes - read]` was `chunk[:-5]`, so the digest covered the body
+    minus its last five bytes while `covers_bytes` was recorded as -5: a span no
+    byte count can have. The cap is refused before any request now."""
     body = b"A" * 100
     # Positive control: a zero cap is a legal, empty prefix.
     zero = hash_page("https://a.test/x", client=_page_client([body]), max_bytes=0)
     assert (zero.covers_bytes, zero.complete) == (0, False)
     assert zero.digest == hashlib.sha256(b"").hexdigest()
 
-    try:
-        read = hash_page("https://a.test/x", client=_page_client([body]), max_bytes=-5)
-    except ValueError:
-        return  # refusing the cap is a correct answer
-    with known_defect():
-        assert 0 <= read.covers_bytes <= len(body), read.covers_bytes
-    assert read.digest == hashlib.sha256(body[: read.covers_bytes]).hexdigest()
+    with pytest.raises(ValueError, match="max_bytes"):
+        hash_page("https://a.test/x", client=_page_client([body]), max_bytes=-5)
 
 
 # --- title_fetcher: the completeness check and the cap measure different spans
