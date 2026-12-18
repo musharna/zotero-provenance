@@ -532,3 +532,47 @@ def test_a_nul_in_the_host_is_excluded_not_raised():
     # Positive controls: a lenient spelling still parses, a real source is kept.
     assert str(parse_ip_literal("127.1")) == "127.0.0.1"
     assert not is_excluded("https://fixturehost.org/x")
+
+
+# linkify-it-py 2.2.1 bounds each match at MAX_LENGTH (10,000) characters past
+# the scheme, a ReDoS guard. A longer bare URL used to come back as its first
+# 10,000 characters: a different address that nobody cited. Seen failing on the
+# unfixed module under linkify-it-py 2.2.2 (a 10,006-character prefix) and
+# 2.2.0 (the whole URL, taken past the cap); the punctuation cases were seen
+# failing under 2.2.2 on a first fix that compared the match's length to the cap.
+_CAP = 10_000
+
+
+def _bare(tail: int) -> str:
+    """An https URL whose part after the scheme is exactly `tail` characters."""
+    head = "//site.org/"
+    return "https:" + head + "a" * (tail - len(head))
+
+
+def test_a_bare_url_at_or_past_linkifys_cap_is_refused_not_cut_to_a_prefix():
+    for tail in (100_000, _CAP + 1):
+        url = _bare(tail)
+        got = extract_urls(f"See {url} here.")
+        assert not [u for u in got if u != url and url.startswith(u)], (tail, len(got[0]))
+        assert got == [], tail
+        assert extract_urls("word " * 1_000 + url) == [], tail
+
+    # The cut can land on punctuation linkify then trims, so the match comes
+    # back SHORTER than the cap and its length alone does not show the cut.
+    for punct in (".", ",", "...", ")", "!"):
+        url = _bare(_CAP - len(punct)) + punct + "rest-of-the-path"
+        got = extract_urls(f"See {url} here.")
+        assert not [u for u in got if u != url and url.startswith(u)], (punct, len(got[0]))
+        assert got == [], punct
+
+    # Positive controls: one under the cap is cited whole, and so is a URL of any
+    # length written as a markdown link, whose extent is the parser's, not linkify's.
+    for tail in (_CAP - 1, _CAP):
+        fits = _bare(tail)
+        assert extract_urls(f"See {fits} here.") == [fits], tail
+        assert extract_urls(f"{fits}") == [fits], tail
+    # A long run of text after the URL is not a cut once a space ends the URL.
+    assert extract_urls("See https://site.org/a " + "b" * 20_000) == ["https://site.org/a"]
+    long_url = _bare(100_000)
+    assert extract_urls(f"See [the page]({long_url}) here.") == [long_url]
+    assert extract_urls(f"See <{long_url}> here.") == [long_url]

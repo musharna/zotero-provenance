@@ -621,15 +621,19 @@ def test_doi_of_matches_preprint_hosts_on_a_label_boundary():
 
 
 def test_extraction_of_empty_and_very_long_input():
-    """Pin: empty text cites nothing; a 100 KB URL and a 1 MB message come back whole."""
+    """Pin: empty text cites nothing; a 100 KB URL comes back whole or not at all,
+    never as a prefix; a URL at the end of a 1 MB message is found."""
     assert extract_urls("") == []
     assert extract_urls(" \n\t") == []
     assert canonicalize("") == ""
     assert is_storable_url("") is False
     assert is_excluded("") is True
     long_url = "https://site.org/" + "a" * 100_000
-    assert extract_urls(f"See {long_url} here.") == [long_url]
-    assert extract_urls("word " * 200_000 + long_url) == [long_url]
+    # As a markdown link the parser draws its extent: whole.
+    assert extract_urls(f"See [it]({long_url}) here.") == [long_url]
+    # Bare, linkify's scan cap could end it mid-address: refused, not cut.
+    assert extract_urls(f"See {long_url} here.") == []
+    assert extract_urls("word " * 200_000 + "https://site.org/end") == ["https://site.org/end"]
 
 
 def test_claim_length_cap_is_inclusive():

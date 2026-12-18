@@ -99,6 +99,17 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### A bare URL over 10,000 characters was filed as a prefix of itself
+
+linkify-it-py 2.2.1 bounds each match at 10,000 characters past the scheme, and
+pyproject allows it, so a pip install (and CI's matrix) got it. A longer URL
+written as bare prose was captured cut at that bound: a different address that
+nobody cited. Reproduced on master with linkify-it-py 2.2.2, where a
+100,017-character URL came back as its first 10,006 (or fewer, when the cut
+fell on punctuation linkify then trimmed). A bare URL that runs past the bound
+is now refused rather than cut, whichever linkify version is installed; the
+same URL written as a markdown link or an `<autolink>` is still taken whole.
+
 ### `/source-delta` could re-capture its own report, or print none at all
 
 All four reproduced on 0.66.0 before anything was changed.
