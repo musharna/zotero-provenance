@@ -363,6 +363,52 @@ All five reproduced on 0.66.0 before anything was changed.
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
 
+### Wrong answers from `url_processing`, each reproduced first
+
+A correctness review of one module. Every case below returned the wrong answer
+on the code before this change, in a test that now holds it.
+
+- **A bare IPv6 URL still decided where it ended with a character class.** The
+  module header records why linkify decides that for every other URL, and every
+  corruption it lists survived in the IPv6 branch: an ideographic or thin space
+  let the next word in, a curly, angle or corner closing quote was stored as
+  part of the address, and a template brace or an unbalanced `(` was cut at
+  instead of refused. The IPv6 host is now stood in for by a plain name of the
+  same length, so linkify decides that extent too. Bare URLs now come out in
+  document order; the IPv6 ones used to come first.
+- **`https://en.wikipedia.org./wiki/X` in prose was stored as
+  `https://en.wikipedia.org`**: linkify ends a match at a fully qualified
+  host's root dot, and the site's front page resolves to a real title. Such a
+  URL is now captured whole.
+- **One trailing dot walked a URL past every exclusion rule.** `localhost.`,
+  `box.tailnet.ts.net.`, `fixture.test.`, `fonts.googleapis.com.`,
+  `127.0.0.1.` and `prometheus.:9090` are the fully qualified spellings of
+  names capture refuses, and each was captured. `is_excluded` now compares the
+  host without its root dot. **`prune` and `retire --policy` will now select
+  existing library rows written this way**; their dry runs name every row.
+- **A raw HTML anchor's href was misread three ways**: `data-href` was taken
+  for the href, an apostrophe ended a double-quoted value (the
+  `People's_Republic_of_China` → `People` truncation, back again through a
+  second door), and `&amp;` was stored literally instead of decoded, so the same
+  link written as an anchor and as markdown were two different rows. References
+  are decoded by markdown-it's rule, which needs the `;`: `&region=us` in an
+  href is a query field, not `®ion=us`.
+- **`site_of` cut an IP address down to its last two octets,** so
+  `192.168.5.1` and `10.3.5.1` (or `[::ffff:192.168.5.1]` and
+  `[::ffff:10.3.5.1]`) were one site, and a `<base>` naming the other address
+  was not reported. An IP literal is now its own site.
+- **An IPv4-mapped IPv6 address was judged differently by Python version.**
+  Before CPython 3.11.10 every `::ffff:a.b.c.d` counted as private, so
+  `::ffff:8.8.8.8` was excluded on one interpreter and kept on another. It is
+  now judged by its IPv4 half on every version.
+- **A `<base>` inside a comment, a script, a stylesheet or a `<template>` (or a
+  `<basefont>`) was read as the document's own,** with the same false refusal.
+  The scan now steps over those, and it is linear on a hostile head: the old
+  pattern took 3.5 s on 64 KB of unclosed `<base` tags. A `>` inside a quoted
+  attribute value no longer ends the tag.
+- **`…/A.)` was trimmed to `…/A.`**: sentence punctuation and the paren rule ran
+  once each, so whichever ran second left the other's character behind.
+
 ### A `seen:` tag with a trailing newline counted as a sighting
 
 The new `no-dollar-anchored-match` hook (musharna/repo-template#70) flagged

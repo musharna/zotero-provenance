@@ -391,10 +391,25 @@ def _site_oracle(url: str) -> str:
     the fuzz below checks the rule rather than restating it."""
     from urllib.parse import urlsplit
 
+    import ipaddress
+    import socket
+
     try:
         host = urlsplit(url).hostname or ""
     except ValueError:
         return ""
+    # An IP literal, in any notation a resolver reads, is its own site: its
+    # last two "labels" would be its last two octets.
+    try:
+        ipaddress.ip_address(host)
+        return host
+    except ValueError:
+        pass
+    try:
+        socket.inet_aton(host)
+        return host
+    except (OSError, ValueError):
+        pass
     labels = [x for x in host.split(".") if x]
     return ".".join(labels[-2:]) if len(labels) >= 2 else host
 
