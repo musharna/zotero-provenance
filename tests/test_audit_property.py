@@ -467,34 +467,16 @@ def _claims(db: Path, url: str) -> list[str]:
         pytest.param(
             "See [the Munich article](https://de.wikipedia.org/wiki/München) for the census.",
             "https://de.wikipedia.org/wiki/M%C3%BCnchen",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="claim_for searches the message for the parser's percent-encoded href, "
-                "which is not in the text, so the claim is silently dropped",
-            ),
             id="percent-encoded",
         ),
         pytest.param(
             "Read [the paging docs](https://fixturehost.org/s?a=1&amp;b=2) before looping.",
             "https://fixturehost.org/s?a=1&b=2",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="claim_for searches for the entity-decoded href, which is not in the text, "
-                "so the claim is silently dropped",
-            ),
             id="entity-decoded",
         ),
         pytest.param(
             r"Read [the guide](https://fixturehost.org/a\_b) before installing.",
             "https://fixturehost.org/a_b",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="claim_for searches for the unescaped href, which is not in the text, "
-                "so the claim is silently dropped",
-            ),
             id="backslash-escaped",
         ),
     ],
@@ -511,17 +493,10 @@ def test_a_claim_is_recorded_for_a_link_whose_destination_the_parser_rewrote(
         result = _capture(message, db=db, zotero=z)
 
     assert library.posted_urls[-1] == canonical
-    with known_defect():
-        assert result.claims_recorded == 1
-        assert _claims(db, canonical) == [message]
+    assert result.claims_recorded == 1
+    assert _claims(db, canonical) == [message]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="claim_for takes the FIRST textual occurrence, so a URL that prefixes an "
-    "earlier URL is filed under the earlier URL's sentence",
-)
 def test_a_claim_is_the_sentence_of_its_own_url_not_an_earlier_one_it_prefixes(db, library):
     child = "https://fixturehost.org/docs/install"
     parent = "https://fixturehost.org/docs"
@@ -533,8 +508,7 @@ def test_a_claim_is_the_sentence_of_its_own_url_not_an_earlier_one_it_prefixes(d
     assert result.claims_recorded == 2
     assert _claims(db, child) == [f"The setup steps are in {child} for Linux."]
 
-    with known_defect():
-        assert _claims(db, parent) == [f"The index {parent} lists every page."]
+    assert _claims(db, parent) == [f"The index {parent} lists every page."]
 
 
 # --- 7. repair is idempotent: a repaired row needs no second repair --------
@@ -650,12 +624,6 @@ def test_delta_buckets_are_a_partition(seen, triaged, bucket):
         "line one\nhttps://fixturehost.org/one-newline",
         pytest.param(
             "Heading\n\nhttps://fixturehost.org/after-blank-line",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="delta._code_span cannot span a blank line, so a Zotero title holding one "
-                "puts the title's URL and the reported item's URL back into prose",
-            ),
             id="blank-line-title",
         ),
     ],
@@ -676,5 +644,4 @@ def test_a_delta_report_cites_nothing_even_without_its_marker(db, library, title
     # ...and the reported URL is really in the text, so [] below means something.
     assert "https://fixturehost.org/reported" in report
 
-    with known_defect():
-        assert extract_urls(report.replace(NO_CAPTURE_MARKER, "", 1)) == []
+    assert extract_urls(report.replace(NO_CAPTURE_MARKER, "", 1)) == []
