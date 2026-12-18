@@ -199,25 +199,27 @@ def test_undecodable_stdin_on_the_detach_path_does_not_escape_main(tmp_path):
     assert run.returncode == 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="health_cli._window: float() accepts 'nan'/'inf'/'1e20', then timedelta() raises",
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("nan", timedelta(hours=health_cli.DEFAULT_WINDOW_HOURS)),
+        ("inf", health_cli.MAX_WINDOW),
+        ("1e20", health_cli.MAX_WINDOW),
+    ],
 )
-@pytest.mark.parametrize("raw", ["nan", "inf", "1e20"])
-def test_a_health_window_float_cannot_represent_falls_back(monkeypatch, raw):
-    """`_window` catches the ValueError of float("x") and uses 24 hours, but a
-    value float() accepts and timedelta cannot hold raises past it, out of
-    `main`: the hook then prints "the health check itself failed" instead of
-    checking anything."""
+def test_a_health_window_float_cannot_represent_falls_back(monkeypatch, raw, expected):
+    """`_window` caught the ValueError of float("x") and used 24 hours, but a
+    value float() accepts and timedelta cannot hold raised past it, out of
+    `main`: the hook then printed "the health check itself failed" instead of
+    checking anything. NaN is no number, so it means the default; a value too
+    wide for a timedelta means "everything", which is MAX_WINDOW."""
     # Positive controls: an ordinary value, junk, and a negative are handled.
-    for value, expected in [("48", 48.0), ("x", 24.0), ("-3", 0.0)]:
+    for value, hours in [("48", 48.0), ("x", 24.0), ("-3", 0.0)]:
         monkeypatch.setenv("ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS", value)
-        assert health_cli._window() == timedelta(hours=expected)
+        assert health_cli._window() == timedelta(hours=hours)
 
     monkeypatch.setenv("ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS", raw)
-    with known_defect(ValueError, OverflowError):
-        assert health_cli._window() == timedelta(hours=health_cli.DEFAULT_WINDOW_HOURS)
+    assert health_cli._window() == expected
 
 
 # --- files other runs (or other programs) leave behind -----------------------

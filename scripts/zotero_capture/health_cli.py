@@ -42,10 +42,11 @@ from zotero_capture.sqlite_cache import retry_queue_depth
 
 ACK_FILE = "health-acknowledged"
 DEFAULT_WINDOW_HOURS = 24.0
-# The widest window that still works: evaluate() computes `now - window`, and a
-# datetime cannot go below year 1. Two thousand years from any present date
-# stays above it. Wider asks mean "everything", which this already is.
-MAX_WINDOW = timedelta(days=365 * 2000)
+# The widest window a timedelta can hold. A window reaching past the calendar
+# is evaluate()'s to handle (health._cutoff clamps `now - window` and the
+# report still names the window asked for), so only a value no timedelta can
+# represent is replaced, and it means "everything", which this already is.
+MAX_WINDOW = timedelta.max
 
 
 def _own_root() -> Path | None:
@@ -76,11 +77,12 @@ def _window() -> timedelta:
     """How far back operational faults are reported. Never raises.
 
     An unparseable value already meant the default. A value float() accepts
-    but a timedelta cannot hold did not: `nan` raised ValueError, and `inf`,
-    `1e300` or anything past `now - window` reaching year 1 raised
-    OverflowError -- so a typo in an environment variable replaced the whole
-    report with "the health check itself failed". NaN is no number, so it is
-    unparseable; anything too wide is "everything", which MAX_WINDOW already is.
+    but a timedelta cannot hold did not: `nan` raised ValueError, and `inf` or
+    `1e300` raised OverflowError -- so a typo in an environment variable
+    replaced the whole report with "the health check itself failed". NaN is no
+    number, so it is unparseable; anything too wide for a timedelta is
+    "everything", which MAX_WINDOW already is. A window that fits a timedelta
+    but reaches past year 1 is kept as asked: health._cutoff handles it.
     """
     raw = os.environ.get("ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS")
     try:
@@ -91,9 +93,10 @@ def _window() -> timedelta:
         hours = DEFAULT_WINDOW_HOURS
     if hours <= 0.0:
         return timedelta(0)
-    if hours >= MAX_WINDOW / timedelta(hours=1):
+    try:
+        return timedelta(hours=hours)
+    except OverflowError:
         return MAX_WINDOW
-    return timedelta(hours=hours)
 
 
 def _text(value: str) -> str:

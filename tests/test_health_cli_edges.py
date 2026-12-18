@@ -29,7 +29,7 @@ from conftest import PLUGIN_ROOT
 
 sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
 
-from zotero_capture import health_cli  # noqa: E402
+from zotero_capture import health, health_cli  # noqa: E402
 from zotero_capture.health_ledger import mutation_id, open_incident  # noqa: E402
 
 CHECKER = PLUGIN_ROOT / "scripts" / "zotero_capture_health.py"
@@ -122,8 +122,10 @@ def _seed(state: Path, *ids: str) -> None:
 # --- ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS --------------------------------------
 
 # raw value -> the window it must produce ("MAX" is health_cli.MAX_WINDOW).
-# `abc` already fell back to the default; `nan`, `inf` and anything past what a
-# datetime can subtract raised.
+# `abc` already fell back to the default; `nan`, `inf` and anything a timedelta
+# cannot hold raised. A window that fits a timedelta but reaches past year 1
+# (1e8, 2e10) is kept as asked: health._cutoff clamps `now - window`, and the
+# report names the window the user set.
 WINDOW_TABLE = [
     (None, timedelta(hours=24)),
     ("", timedelta(hours=24)),
@@ -140,8 +142,9 @@ WINDOW_TABLE = [
     ("1e6", timedelta(hours=1e6)),
     ("inf", "MAX"),
     ("Infinity", "MAX"),
-    ("1e8", "MAX"),
-    ("2e10", "MAX"),
+    ("1e8", timedelta(hours=1e8)),
+    ("2e10", timedelta(hours=2e10)),
+    ("2.4e10", "MAX"),
     ("1e300", "MAX"),
     ("1e400", "MAX"),
 ]
@@ -183,8 +186,8 @@ def test_a_bad_window_does_not_blind_the_check(
 
 def test_window_property_any_float_spelling_is_usable(monkeypatch: pytest.MonkeyPatch) -> None:
     """Invariant: whatever the variable holds, the window is within
-    [0, MAX_WINDOW] and `now - window` is a datetime, which is the one thing
-    evaluate() does with it."""
+    [0, MAX_WINDOW] and its cutoff is a datetime, which is the one thing
+    evaluate() derives from it."""
     spellings = [
         "",
         "x",
@@ -209,7 +212,7 @@ def test_window_property_any_float_spelling_is_usable(monkeypatch: pytest.Monkey
         monkeypatch.setenv("ZOTERO_CAPTURE_HEALTH_WINDOW_HOURS", raw)
         window = health_cli._window()
         assert timedelta(0) <= window <= health_cli.MAX_WINDOW, raw
-        assert isinstance(now - window, datetime), raw
+        assert isinstance(health._cutoff(now, window), datetime), raw
 
 
 # --- one malformed log record must not stop the migration ---------------------
