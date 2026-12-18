@@ -20,8 +20,8 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
-import math
 import sys
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -57,13 +57,22 @@ ZOTERO_TIMEOUT_S = 30.0
 
 
 def _sleep_seconds(value: str) -> float:
-    """A pause `time.sleep` will take: finite and not negative."""
+    """A pause `time.sleep` will take: not negative, and not past the platform's bound.
+
+    `isfinite` is not that test. `time.sleep` converts to nanoseconds and
+    overflows past ~9.2e9 s, a finite value, so `--sleep 1e10` passed an
+    `isfinite` guard and still raised after the first write.
+    `threading.TIMEOUT_MAX` is the bound the platform publishes for that same
+    conversion; `not <=` also refuses NaN.
+    """
     try:
         seconds = float(value)
     except ValueError:
         raise argparse.ArgumentTypeError(f"not a number: {value!r}") from None
-    if not math.isfinite(seconds) or seconds < 0:
-        raise argparse.ArgumentTypeError(f"must be a finite number >= 0, got {value!r}")
+    if seconds < 0 or not seconds <= threading.TIMEOUT_MAX:
+        raise argparse.ArgumentTypeError(
+            f"must be a number of seconds from 0 to {threading.TIMEOUT_MAX:.0f}, got {value!r}"
+        )
     return seconds
 
 

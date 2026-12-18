@@ -22,6 +22,7 @@ import logging
 import math
 import subprocess
 import sys
+import threading
 from contextlib import redirect_stderr, redirect_stdout
 from urllib.parse import urlsplit
 
@@ -150,7 +151,11 @@ def _run(argv: list[str]) -> tuple[int, str, str]:
 # --- --sleep -----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("bad", ["-1", "-0.001", "nan", "inf", "-inf", "NaN"])
+# 1e10 and 9.3e9 are FINITE: `isfinite` passes them, and `time.sleep` then
+# overflows converting them to nanoseconds, after the first write.
+@pytest.mark.parametrize(
+    "bad", ["-1", "-0.001", "nan", "inf", "-inf", "NaN", "1e10", "9.3e9", "1e300"]
+)
 @pytest.mark.parametrize("prune", [False, True])
 def test_sleep_that_time_sleep_cannot_take_is_refused_before_any_write(fake, bad, prune):
     # An excluded URL (.test is reserved) so the prune path has something to trash.
@@ -174,8 +179,10 @@ def test_sleep_that_time_sleep_cannot_take_is_refused_before_any_write(fake, bad
         assert "fixed            : 2" in out
 
 
-@pytest.mark.parametrize("good", ["0", "0.0", "0.4", "2", "1e-3"])
-def test_sleep_accepts_every_finite_non_negative_value(fake, monkeypatch, good):
+@pytest.mark.parametrize(
+    "good", ["0", "0.0", "0.4", "2", "1e-3", "86400", repr(threading.TIMEOUT_MAX)]
+)
+def test_sleep_accepts_every_value_time_sleep_can_take(fake, monkeypatch, good):
     seen = {}
 
     def spy(zotero, fetcher, **kw):
@@ -187,6 +194,12 @@ def test_sleep_accepts_every_finite_non_negative_value(fake, monkeypatch, good):
     assert rc == 0
     assert seen["sleep_s"] == float(good)
     assert math.isfinite(seen["sleep_s"]) and seen["sleep_s"] >= 0
+    # The real conversion, without the wait: a free lock returns at once, but
+    # its timeout goes through the same seconds-to-nanoseconds conversion and
+    # raises OverflowError on anything `time.sleep` could not take.
+    lock = threading.Lock()
+    assert lock.acquire(timeout=seen["sleep_s"])
+    lock.release()
 
 
 # --- --limit -----------------------------------------------------------------
