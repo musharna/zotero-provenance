@@ -17,17 +17,15 @@ POST commit?" is what answers it here too.
 
 It is the hook's call in the parts that guard a write, not only in name: the
 index identity is passed, so a drain under a reconfigured library is refused
-exactly as a capture would be. Two outcomes `drain()` cannot see are turned
-into a failure of that one entry, which keeps it queued:
+exactly as a capture would be, and `drain()` keeps a refused entry queued
+without counting an attempt against it.
 
-  * a REFUSAL (a stale root, an index of another library) returns no errors
-    and no deferrals, which reads as a clean run. The plugin declined on
-    purpose; the citation it declined is still owed.
-  * a URL that no message gives back unchanged. The queue holds canonical
-    forms, and canonicalising drops a fragment that can leave a character
-    bare-text extraction trims (`https://h/a:#x` is queued as `https://h/a:`,
-    which reads back as `https://h/a`). Replaying that writes a different URL
-    and dequeues the cited one.
+The message is chosen so capture extracts exactly the queued URL. The queue
+holds canonical forms, and canonicalising drops a fragment that can leave a
+character bare-text extraction trims (`https://h/a:#x` is queued as
+`https://h/a:`, which reads back as `https://h/a`). Replaying that bare wrote
+a different URL to Zotero on every drain; a URL no message gives back is now
+a failure of that one entry instead, and never reaches Zotero.
 """
 
 from __future__ import annotations
@@ -62,10 +60,6 @@ ZOTERO_TIMEOUT_S = 30.0
 _FRAMINGS = (("", ""), ("<", ">"), ('"', '"'))
 
 
-class ReplayRefused(RuntimeError):
-    """capture declined the replay as a whole; nothing was written."""
-
-
 class UnreplayableURL(ValueError):
     """No message makes capture extract exactly this queued URL."""
 
@@ -80,13 +74,6 @@ def replay_message(url: str) -> str:
         f"no message reads back as {url!r}; replaying it would write a different "
         "URL, so it stays queued for a person to look at"
     )
-
-
-def check_replayed(outcome):
-    """Raise on a refusal, which `drain()` would otherwise count as recovered."""
-    if getattr(outcome, "refused", None):
-        raise ReplayRefused(outcome.refused)
-    return outcome
 
 
 def main() -> int:
@@ -144,21 +131,20 @@ def main() -> int:
             # so a URL that has since become excluded is dropped here too rather
             # than being forced in by a path that skipped the rules.
             #
-            # Both checks raise, which drain() scopes to this entry: it is
-            # reported still failing and stays queued, and the pass goes on.
-            return check_replayed(
-                capture_message(
-                    message=replay_message(entry["url_canonical"]),
-                    project_slug=entry["project"],
-                    context=entry["context"],
-                    today=date.fromisoformat(entry["seen_date"]),
-                    db_path=db_path,
-                    zotero=zotero,
-                    title_fetcher=lambda url: fetch_title(url, client=http),
-                    origin="assistant",
-                    identity=identity,
-                    ledger_path=ledger_path,
-                )
+            # An unreplayable URL raises, which drain() scopes to this entry: it
+            # stays queued, counts an attempt, and the pass goes on. A refusal
+            # comes back as the outcome; drain() judges it, not this script.
+            return capture_message(
+                message=replay_message(entry["url_canonical"]),
+                project_slug=entry["project"],
+                context=entry["context"],
+                today=date.fromisoformat(entry["seen_date"]),
+                db_path=db_path,
+                zotero=zotero,
+                title_fetcher=lambda url: fetch_title(url, client=http),
+                origin="assistant",
+                identity=identity,
+                ledger_path=ledger_path,
             )
 
         result = drain(db_path, replay=replay, limit=args.limit)

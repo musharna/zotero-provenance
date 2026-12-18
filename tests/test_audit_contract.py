@@ -628,12 +628,6 @@ def _bound_index_with_queue(state: Path) -> Path:
     return db
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="scripts/drain_queue.py replays through capture_message without `identity`, "
-    "so a drain writes into whatever library the config names, bypassing the index check",
-)
 def test_drain_script_refuses_an_index_of_another_library(tmp_path, monkeypatch):
     monkeypatch.delenv("ZOTERO_API_BASE", raising=False)
     # Positive control: configured for the library the index belongs to, it writes.
@@ -642,12 +636,12 @@ def test_drain_script_refuses_an_index_of_another_library(tmp_path, monkeypatch)
     zotero = _run_drain_script(monkeypatch, same, library_id="111", collection="COLLAAAA")
     assert zotero.post_webpage_item.call_count == 1
 
-    # Defect: the index is library 111's; the config now says library 222.
+    # The index is library 111's; the config now says library 222. The replay
+    # passes the identity, so capture refuses before it writes.
     other = tmp_path / "other"
     _bound_index_with_queue(other)
     zotero = _run_drain_script(monkeypatch, other, library_id="222", collection="COLLBBBB")
-    with known_defect():
-        assert zotero.post_webpage_item.call_count == 0
+    assert zotero.post_webpage_item.call_count == 0
 
 
 # --- doi_gate.doi_of ----------------------------------------------------------
