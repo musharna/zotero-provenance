@@ -43,6 +43,23 @@ def _read_rows(db_path: Path) -> list[dict]:
         return [dict(r) for r in conn.execute("SELECT url_canonical, zotero_key FROM url_index")]
 
 
+def _shown(text: str, encoding: str) -> str:
+    """`text` as inert output: printable, and encodable in `encoding`.
+
+    The URLs this tool lists are the damaged ones, and the damage includes the
+    terminal escapes the old tokenizer swallowed. Printed raw, "\\r\\x1b[2K"
+    erases the line it sits on and a bidi override reorders it, so a row could
+    hide or forge a line of the very plan a person reads before `--apply`. And
+    a character the stream cannot encode raised out of `print`, ending the
+    listing at that row. Every printable character is left alone; anything
+    else is shown as its Python escape, so the row stays listed and legible.
+    """
+    out = "".join(
+        ch if ch.isprintable() else ch.encode("unicode_escape").decode("ascii") for ch in text
+    )
+    return out.encode(encoding, "backslashreplace").decode(encoding)
+
+
 def main(argv: list[str] | None = None) -> int:
     configure_cli_logging()
     p = argparse.ArgumentParser(prog="repair-urls")
@@ -75,11 +92,13 @@ def main(argv: list[str] | None = None) -> int:
     for action in ("rewrite", "merge", "skip"):
         print(f"  {action:8} {by_action.get(action, 0)}")
 
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
     for s in steps:
+        url = _shown(s.url, encoding)
         if s.action == "skip":
-            print(f"  SKIP    {s.url}  ({s.reason})")
+            print(f"  SKIP    {url}  ({s.reason})")
         else:
-            print(f"  {s.action.upper():7} {s.url}\n          -> {s.corrected}")
+            print(f"  {s.action.upper():7} {url}\n          -> {_shown(s.corrected, encoding)}")
 
     if not args.apply:
         print("\nDry run. Nothing was changed. Re-run with --apply to carry this out.")

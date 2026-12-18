@@ -387,6 +387,24 @@ All five reproduced on 0.66.0 before anything was changed.
   check", never an empty, clean-looking result, and an unreadable `with_doi`
   count reports every DOI as NOT checked.
 
+### `repair_urls` printed the stored URLs it lists raw, so a row could rewrite the plan
+
+Both reproduced on 0.66.0 before anything was changed.
+
+- **A row's terminal escapes reached the terminal.** The rows this tool lists are
+  the damaged ones, and the damage includes the escapes the old tokenizer
+  swallowed. A row ending `\r\x1b[2K` erased its own line of the dry run and
+  printed whatever followed it, and a bidi override reordered the line, so the
+  plan a person reviews before `--apply` could hide a step or show one that is
+  not there. Non-printable characters are now shown as their Python escapes
+  (`\x1b`, `\r`, `‮`); printable text, non-ASCII included, is printed as
+  stored.
+- **One URL the output encoding could not hold ended the listing.** Under a
+  non-UTF-8 stdout (a redirect under a Latin-1 locale, a Windows code page),
+  `print` raised `UnicodeEncodeError` at the first such row and every row after
+  it went unlisted. Such a character is now shown as its escape and the run
+  continues.
+
 ### Wrong answers from `url_processing`, each reproduced first
 
 A correctness review of one module. Every case below returned the wrong answer
