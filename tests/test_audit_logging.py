@@ -8,9 +8,11 @@ an `httpx.MockTransport` would skip that layer entirely), and a MockTransport
 everywhere else. Title fetches are stubbed. Nothing here reaches the network or
 a real library.
 
-Tests marked `xfail(strict=True)` reproduce a defect in the current code. Each
-was run with `--runxfail` and seen to fail on the stated assertion, after its
-positive control had passed.
+Tests marked `xfail(strict=True, raises=KnownDefect)` reproduce a defect in the
+current code. Each was run with `--runxfail` and seen to fail on the stated
+assertion, after its positive control had passed; only that assertion runs
+inside `known_defect()`, so a broken control fails the run
+(test_xfail_discipline.py).
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ from typing import Any
 import httpx
 import pytest
 
-from conftest import PLUGIN_ROOT, SCRIPTS_DIR, clean_env
+from conftest import PLUGIN_ROOT, SCRIPTS_DIR, KnownDefect, clean_env, known_defect
 from zotero_capture import cli, github_visibility, health_cli
 from zotero_capture.capture import CaptureResult, capture_message
 from zotero_capture.claims import claims_for_url
@@ -442,12 +444,14 @@ def test_a_lost_claim_is_an_error_naming_the_created_item_and_the_url(tmp_db, ca
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="capture logs an unexpected exception as bare str(e): KeyError('key') "
     "reaches the log and capture.log as \"'key'\", with no exception type",
 )
 def test_an_unexpected_failure_names_the_exception_type(tmp_db, caplog):
-    """Zotero answers a POST 200 whose `successful` entry has no `key`. The
-    client raises KeyError('key'), which lands in capture's catch-all handler.
+    """A KeyError('key') the client does not translate (it is no httpx error)
+    lands in capture's catch-all handler. (A 200 whose `successful` entry has no
+    `key` used to raise it; that is now a ZoteroError, code zotero_error.)
 
     What a reader is given today: `Unexpected error for <url>: 'key'` in the log
     and `unexpected ('key') for <url>` in the SessionStart health line -- a
@@ -459,7 +463,7 @@ def test_an_unexpected_failure_names_the_exception_type(tmp_db, caplog):
     def handler(request: httpx.Request) -> httpx.Response:
         entry = json.loads(request.content)[0]
         if entry["url"] == URL_A:
-            return httpx.Response(200, json={"successful": {"0": {"version": 1}}})
+            raise KeyError("key")
         return httpx.Response(200, json={"successful": {"0": {"key": entry["key"]}}})
 
     caplog.set_level(logging.DEBUG, logger=PACKAGE_LOGGER)
@@ -478,7 +482,8 @@ def test_an_unexpected_failure_names_the_exception_type(tmp_db, caplog):
         for name, text in (("log record", logged[2]), ("capture.log message", failure.message))
         if "KeyError" not in text
     ]
-    assert missing_type == []
+    with known_defect():
+        assert missing_type == []
 
 
 # --- secrets ------------------------------------------------------------------
@@ -486,6 +491,7 @@ def test_an_unexpected_failure_names_the_exception_type(tmp_db, caplog):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="an API key with a stray CR (CRLF secrets.env) is echoed by h11's "
     "'Illegal header value' error into stderr, capture.log and the SessionStart health line",
 )
@@ -526,11 +532,13 @@ def test_a_malformed_api_key_never_reaches_any_capture_log_surface(
         "SessionStart health output": health_out,
     }
     leaking = sorted(name for name, body in surfaces.items() if SECRET in body)
-    assert leaking == []
+    with known_defect():
+        assert leaking == []
 
 
 @pytest.mark.xfail(
     strict=True,
+    raises=KnownDefect,
     reason="--triage with a CR-terminated API key writes the key into stderr "
     "(logging.exception traceback) and the capture-bootstrap-error event detail",
 )
@@ -580,7 +588,8 @@ def test_a_triage_failure_never_writes_the_api_key(tmp_path, zotero_server):
     proc, log = run(tmp_path / "bad", SECRET + "\r")
     surfaces = {"stderr": proc.stderr, "capture.log bootstrap event": log}
     leaking = sorted(name for name, body in surfaces.items() if SECRET in body)
-    assert leaking == []
+    with known_defect():
+        assert leaking == []
 
 
 def test_github_token_is_never_logged_and_a_gh_failure_is_bounded(monkeypatch, caplog):
