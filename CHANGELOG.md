@@ -99,6 +99,14 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### The health check said a killed run had "last touched None"
+
+A run killed before its first step (a prune stopped during its collection walk)
+has no step to name, and the health warning printed the missing target as
+`last touched None`, which reads as a row to go and check. Reproduced on 0.66.0
+from a journal holding only a `start` record. The warning now gives the step
+count alone when no target was recorded.
+
 ### A bare URL over 10,000 characters was filed as a prefix of itself
 
 linkify-it-py 2.2.1 bounds each match at 10,000 characters past the scheme, and

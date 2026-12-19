@@ -793,16 +793,11 @@ def test_health_cli_session_banner_golden(monkeypatch, capsys, tmp_path):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="health CLI prints 'last touched None' for a run killed before its first step",
-)
 def test_health_cli_unfinished_run_with_no_steps_names_no_none(monkeypatch, capsys, tmp_path):
-    """health_cli.py:258-263 formats `op['last_target']`, which
-    opjournal.unfinished_operations (opjournal.py:158) sets to None when a run
-    has no steps -- e.g. a prune killed during its collection walk, which runs
-    before any step is journalled."""
+    """health_cli formatted `op['last_target']` unconditionally, and
+    opjournal.unfinished_operations sets it to None when a run has no steps --
+    e.g. a prune killed during its collection walk, which runs before any step
+    is journalled -- so the warning read 'last touched None'."""
     _journal(
         tmp_path,
         {"op_id": "op1", "command": "prune", "event": "start", "ts": "2026-12-14T09:00:00+0000"},
@@ -810,8 +805,7 @@ def test_health_cli_unfinished_run_with_no_steps_names_no_none(monkeypatch, caps
     rc, out, _ = _health(monkeypatch, capsys, tmp_path)
     assert rc == 0
     assert "  - a `prune` run started 2026-12-14T09:00:00+0000 never finished (0 step(s)" in out
-    with known_defect():
-        assert "None" not in out, out
+    assert "None" not in out, out
 
 
 def test_health_cli_real_process_golden(tmp_path):
