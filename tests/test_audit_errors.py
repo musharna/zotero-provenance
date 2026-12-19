@@ -486,11 +486,6 @@ def test_one_failed_post_counts_one_retry_attempt(db):
     assert retry_queue_entries(db)[0]["attempts"] == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="a Zotero timeout on a recurring URL is code 'unexpected' and never queued; only ZoteroError is queued, and the client does not wrap httpx errors",
-)
 def test_a_timed_out_retag_is_queued_like_any_other_failed_write(db):
     """The ZoteroError branch queues because "every other recovery path needs
     the URL to be cited AGAIN". A read timeout from the same API, on the same
@@ -507,10 +502,9 @@ def test_a_timed_out_retag_is_queued_like_any_other_failed_write(db):
 
     assert "seen:2026-05-06" in lib.tags(other_key)  # positive control
     assert [(e.url, e.message) for e in result.errors] == [(URL, "timed out")]
-    with known_defect():
-        assert [(e["url_canonical"], e["seen_date"]) for e in retry_queue_entries(db)] == [
-            (URL, "2026-05-06")
-        ]
+    assert [(e["url_canonical"], e["seen_date"]) for e in retry_queue_entries(db)] == [
+        (URL, "2026-05-06")
+    ]
 
 
 def test_a_full_queue_is_reported_when_an_issued_post_times_out(db):
