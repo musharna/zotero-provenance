@@ -394,15 +394,15 @@ def _fail_with(exc: BaseException):
         (None, None, 0, 2),  # triage of an uncaptured URL: not found
         (RuntimeError("boom"), "capture-bootstrap-error", 0, 1),
         (OSError("disk"), "capture-bootstrap-error", 0, 1),
-        (cli.HookTerminated("terminated by signal 15"), "hook-terminated", 0, 0),
+        (cli.HookTerminated("terminated by signal 15"), "hook-terminated", 0, 1),
     ],
 )
 def test_main_never_fails_a_capture_and_reports_every_triage_failure(
     failure, event, capture_rc, triage_rc, configured, monkeypatch
 ) -> None:
     """A hook path (capture) exits 0 whatever happens: a turn must never be
-    blocked. A person's triage exits non-zero on anything but success, except a
-    termination, which is a refusal of ours, recorded as such."""
+    blocked. A person's triage exits non-zero on anything but success, a
+    termination included: /triage reads exit 0 as "the tag was added"."""
     if failure is not None:
         monkeypatch.setattr(cli, "run_capture", _fail_with(failure))
         monkeypatch.setattr(cli, "run_triage", _fail_with(failure))

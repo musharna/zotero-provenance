@@ -99,6 +99,27 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### The capture CLI: four boundary defects, all reproduced on master first
+
+- **A refusal written after a torn log line was never reported.** A writer
+  killed mid-append leaves `capture.log` ending without a newline; the next
+  record (a `configuration-error`, say) was appended onto the fragment, the
+  merged line parsed as nothing, and health said "no readable records" instead
+  of naming the refusal. Both log writers now start a new line first when the
+  file does not end in one.
+- **Under a non-UTF-8 locale, non-ASCII text from the hook was mis-decoded.**
+  The hooks write UTF-8 whatever the locale, but the CLI read stdin and `--cwd`
+  with the locale's codec. Under `LC_ALL=C` an em dash in a message lost its
+  claim link and a project directory named `café` was never captured; under
+  latin1 both were stored as mojibake (`cafÃ©`). stdin is now read as UTF-8, and
+  the project slug is recovered as the UTF-8 the hook passed.
+- **`/triage` cut off by its timeout reported success.** A SIGTERM during
+  `--triage` exited 0 though the tag was never added; it now exits 1, like any
+  other triage failure.
+- **Every cited URL built its own HTTP client.** One capture now shares one
+  title-fetch client across its URLs (built only when a title is fetched), so
+  three links to one host cost one connection pool, not three.
+
 ### A bare URL over 10,000 characters was filed as a prefix of itself
 
 linkify-it-py 2.2.1 bounds each match at 10,000 characters past the scheme, and
