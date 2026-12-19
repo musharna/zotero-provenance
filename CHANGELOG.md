@@ -99,6 +99,16 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### A non-ASCII install path left the pinned root unknown under an ASCII locale
+
+`resolve_pinned` read `installed_plugins.json` with the locale's codec and named
+each `installPath` with the locale's filesystem codec. Claude Code writes both
+as UTF-8, so under `LANG=C` a plugin installed below a directory such as `café`
+resolved to nothing: `installed_version()` came back empty and the stale-root
+guard reported UNKNOWN. Reproduced in a child process forced to an ASCII locale.
+The registry is now read as UTF-8 and each path is named by its UTF-8 bytes,
+the bytes the shell trampoline's `jq -r` hands to `cd`.
+
 ### A bare URL over 10,000 characters was filed as a prefix of itself
 
 linkify-it-py 2.2.1 bounds each match at 10,000 characters past the scheme, and
