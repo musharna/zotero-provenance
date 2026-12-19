@@ -22,7 +22,6 @@ import httpx
 import pytest
 
 import zotero_capture.capture as cap
-from conftest import KnownDefect, known_defect
 from zotero_capture.capture import STALE_CLAIM_S, capture_message
 from zotero_capture.drain import drain
 from zotero_capture.opjournal import OperationJournal, journal_path, unfinished_operations
@@ -747,11 +746,6 @@ def test_a_refused_replay_is_not_reported_as_recovered(db: Path, monkeypatch) ->
     assert [e["url_canonical"] for e in retry_queue_entries(db)] == [URL]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="a Zotero timeout on a recurring URL's tag write is neither applied nor queued",
-)
 def test_a_timed_out_tag_write_is_queued_like_a_rejected_one(db: Path, tmp_path: Path) -> None:
     # Positive control: a 412-exhausted tag write (a ZoteroError) is queued.
     control = tmp_path / "control.db"
@@ -772,8 +766,7 @@ def test_a_timed_out_tag_write_is_queued_like_a_rejected_one(db: Path, tmp_path:
         result = _capture(db, z)
     assert [e.url for e in result.errors] == [URL]
     assert lib.tags("ITEM2345") == [], "the sighting was not written"
-    with known_defect():
-        assert [(e["url_canonical"], e["attempts"]) for e in retry_queue_entries(db)] == [(URL, 1)]
+    assert [(e["url_canonical"], e["attempts"]) for e in retry_queue_entries(db)] == [(URL, 1)]
 
 
 def test_a_replay_that_keeps_timing_out_is_abandoned_at_the_bound(db: Path, tmp_path: Path) -> None:

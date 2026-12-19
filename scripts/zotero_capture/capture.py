@@ -9,6 +9,8 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import httpx
+
 from . import __version__
 from .claims import claim_for, record_claim
 from .health_ledger import mutation_id, open_incident
@@ -265,6 +267,11 @@ def capture_message(
     observe_pin: Callable[[], str | None] | None = None,
 ) -> CaptureResult:
     """Process one message: extract URLs, then create or re-tag each in Zotero."""
+    # `today` names a DAY: it becomes the seen: tag, the item's accessDate and
+    # the row's first_seen. A datetime IS a date by subclassing, so one passed
+    # here was accepted and wrote its timestamp into all three.
+    if isinstance(today, datetime):
+        raise TypeError("today must be a date, not a datetime")
     result = CaptureResult()
     # The pin AUTHORISES each write, so it is read immediately before each one
     # rather than once for the message. A capture spans several seconds of
@@ -288,26 +295,28 @@ def capture_message(
         logger.error("%s", reason)
         return _refuse(result, STALE_ROOT_REFUSED, reason)
     init_db(db_path)
+    # Claims read the clock when they are taken and when they are judged, not
+    # once per message: URLs run one after another for up to the worker's
+    # deadline, and a claim stamped with the run's start was born that many
+    # seconds old -- stale to a concurrent session while its POST was still
+    # ahead of it. A caller-supplied `now` freezes the clock (tests, replays).
+    # Every timestamp this run writes comes from here, the failure times and
+    # the identity binding included.
+    frozen_now = now
+
+    def clock() -> datetime:
+        return frozen_now or datetime.now(timezone.utc)
+
     # Before any row is read or written: is this index an index of the library
     # we are about to write to? Keyed by URL alone, it cannot tell otherwise,
     # and pointing it at a different collection splits the sources in half while
     # reporting success for both.
     if identity is not None:
         try:
-            bind_identity(db_path, **identity)
+            bind_identity(db_path, **identity, now=clock())
         except IndexIdentityMismatch as e:
             logger.error("%s", e)
             return _refuse(result, INDEX_IDENTITY_MISMATCH, str(e))
-    # Claims read the clock when they are taken and when they are judged, not
-    # once per message: URLs run one after another for up to the worker's
-    # deadline, and a claim stamped with the run's start was born that many
-    # seconds old -- stale to a concurrent session while its POST was still
-    # ahead of it. A caller-supplied `now` freezes the clock (tests, replays).
-    frozen_now = now
-
-    def clock() -> datetime:
-        return frozen_now or datetime.now(timezone.utc)
-
     now = clock()
     if _is_generated_report(message, origin):
         return result
@@ -412,9 +421,17 @@ def capture_message(
         else:
             logger.error("Unexpected error for %s: %s", url, e)
             result.errors.append(CaptureFailure(url=url, code="unexpected", message=str(e)))
-            if not cut_off:
+            if cut_off:
+                error = f"interrupted after the POST was issued: {e}"
+            elif isinstance(e, httpx.TransportError):
+                # A Zotero request that got no answer at all -- a timeout, a
+                # reset connection. ZoteroClient raises ZoteroError only for an
+                # answer it refuses and lets these through, but the write failed
+                # all the same and a retry may well land it. Only a ZoteroError
+                # used to be queued, so every timed-out sighting was lost.
+                error = str(e)
+            else:
                 return
-            error = f"interrupted after the POST was issued: {e}"
         # Queue it, because every other recovery path here needs the URL to
         # be cited AGAIN: an unissued claim is released so a later run can
         # retry, and an issued one is settled by _resolve_claim on the next
@@ -431,7 +448,7 @@ def capture_message(
             context=context,
             seen_date=today_iso,
             error=error,
-            now=now.isoformat(),
+            now=clock().isoformat(),
         ):
             # Overflow is reported, never swallowed. Dropping it quietly
             # would rebuild "logged and dropped" one level up, which is the
@@ -500,38 +517,50 @@ def capture_message(
                             tags=tags,
                             item_key=pending_key,
                         )
+                        # Inside the same try as the POST: until the index
+                        # records the key, the item exists behind a claim that
+                        # only a drain will revisit. A deadline landing here --
+                        # waiting on another session's write lock, or between
+                        # any two bytecodes -- is a POST cut off like any other.
+                        claimed = set_zotero_key(db_path, url, key, pending_key=pending_key)
                     except BaseException as exc:
                         # Release only while it is certain nothing was created.
                         # Once the request has gone out, a failure says nothing
                         # about whether Zotero committed it, and releasing then
                         # is what produced duplicates: the claim stays, and
                         # _resolve_claim settles it later by asking Zotero.
-                        if not issued:
-                            release_url(db_path, url, pending_key=pending_key)
-                        elif isinstance(exc, Exception):
-                            # The POST went out and was cut off. The claim
-                            # stands (Zotero may have committed it), but
-                            # nothing would ever revisit it: _resolve_claim
-                            # runs only when the URL is cited AGAIN, and two
-                            # live rows sat that way for five and six days.
-                            # settle_failure queues it, so a drain replays it
-                            # through the reservation and settles it by
-                            # asking Zotero. Queued THERE, not also here.
-                            cut_off = True
-                        else:
+                        #
+                        # A cleanup that fails must not replace what it is
+                        # cleaning up after. A release that raised here turned
+                        # the worker deadline (HookTerminated) into an ordinary
+                        # Exception, which the per-URL handler swallowed, and
+                        # the run went on past its own deadline.
+                        try:
+                            if not issued:
+                                release_url(db_path, url, pending_key=pending_key)
+                            elif isinstance(exc, Exception):
+                                # The POST went out and was cut off. The claim
+                                # stands (Zotero may have committed it), but
+                                # nothing would ever revisit it: _resolve_claim
+                                # runs only when the URL is cited AGAIN, and two
+                                # live rows sat that way for five and six days.
+                                # settle_failure queues it, so a drain replays it
+                                # through the reservation and settles it by
+                                # asking Zotero. Queued THERE, not also here.
+                                cut_off = True
                             # Killed mid-POST (HookTerminated). This is not an
                             # Exception, so settle_failure never sees it, and
                             # this is the only place it can be queued.
                             # The result is unwinding, so overflow can only
                             # be logged.
-                            if not enqueue_retry(
+                            elif not enqueue_retry(
                                 db_path,
                                 url_canonical=url,
                                 project=project_slug,
                                 context=context,
                                 seen_date=today_iso,
                                 error="interrupted after the POST was issued",
-                                now=now.isoformat(),
+                                now=clock().isoformat(),
                             ):
                                 logger.error(
                                     "the retry queue is full (%d entries); %s was "
@@ -539,8 +568,16 @@ def capture_message(
                                     RETRY_QUEUE_MAX,
                                     url,
                                 )
+                        except Exception as fault:
+                            logger.error(
+                                "could not settle the claim on %s after %s: %s: %s",
+                                url,
+                                type(exc).__name__,
+                                type(fault).__name__,
+                                fault,
+                            )
                         raise
-                    if set_zotero_key(db_path, url, key, pending_key=pending_key):
+                    if claimed:
                         # Another session may have queued its own sighting
                         # against this claim while the POST was in flight.
                         # Nothing else will ever come back for it: the
@@ -590,6 +627,23 @@ def capture_message(
                 logger.debug("%s is claimed by another session; deferring", url)
                 queue_pending_tags(db_path, url, [seen_tag, context_tag, project_tag])
                 result.urls_deferred.append(url)
+                # The claim was read above and the tags queued after it, and the
+                # holder may have recorded its key and flushed the queue in
+                # between -- leaving these tags where nothing will look again.
+                # Read the claim once more now that they are queued: the holder
+                # sets its key BEFORE it flushes, so either it sees them, or
+                # this read sees its key and the flush falls to us.
+                key = (lookup_url(db_path, url) or {}).get("zotero_key") or ""
+                if key:
+                    _record_intent(
+                        ledger_path=ledger_path,
+                        incident_id=incident_id,
+                        url=url,
+                        running_root=running_root,
+                        pinned_root=observe_pin(),
+                        ts=today_iso,
+                    )
+                    _flush_pending(db_path, url, key, zotero)
                 continue
             # Peek, write, THEN clear. take_pending_tags() commits its DELETE
             # before add_tags is even called, so a transient Zotero error used

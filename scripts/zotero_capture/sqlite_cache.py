@@ -371,6 +371,7 @@ def bind_identity(
     library_type: str,
     library_id: str,
     collection_key: str,
+    now: datetime | None = None,
 ) -> None:
     """Record which library this index is OF, or refuse if it is another's.
 
@@ -395,6 +396,12 @@ def bind_identity(
 
     An EMPTY index rebinds freely. With no rows there is nothing to protect,
     and refusing would make a state dir unusable after a single mistaken run.
+
+    `bound_at` is when the binding was MADE, read from the caller's clock
+    (`now`; the wall clock only when none is given). Re-opening an index with
+    the identity it already holds binds nothing, so it writes nothing: stamping
+    every capture turned the row into a last-opened time that followed the wall
+    clock even under a frozen `now`.
     """
     incoming = {
         "api_origin": api_origin.rstrip("/"),
@@ -403,7 +410,9 @@ def bind_identity(
         "collection_key": collection_key,
     }
     current = read_identity(db_path)
-    if current is not None and current != incoming:
+    if current == incoming:
+        return
+    if current is not None:
         with closing(_connect(db_path)) as conn:
             rows = conn.execute("SELECT COUNT(*) AS n FROM url_index").fetchone()["n"]
         if rows:
@@ -416,7 +425,7 @@ def bind_identity(
                 f"ZOTERO_CAPTURE_STATE_DIR at a separate directory for this "
                 f"target, or delete this index to rebuild it."
             )
-    stamp = datetime.now(timezone.utc).isoformat()
+    stamp = (now or datetime.now(timezone.utc)).isoformat()
     with closing(_connect(db_path)) as conn:
         conn.execute(
             "INSERT INTO index_identity"

@@ -39,7 +39,6 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
-from conftest import KnownDefect, known_defect
 
 import zotero_capture.capture as capture_mod
 import zotero_capture.sqlite_cache as cache_mod
@@ -706,13 +705,6 @@ def test_one_failed_post_counts_one_retry_attempt(tmp_db):
     assert attempts == {OTHER: 1, URL: 1}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="capture.py:491-500 reads the claim then queues its tags; if the claim "
-    "holder completes and flushes in between, the deferred session's tags are "
-    "stranded in pending_tags and nothing applies or retries them",
-)
 def test_a_deferred_sighting_is_not_stranded_when_the_winner_finishes_first(tmp_path, monkeypatch):
     loser_tags = {"seen:2026-08-22", "context:c", "project:loser"}
     winner_key = "WNNRKEY2"
@@ -751,20 +743,12 @@ def test_a_deferred_sighting_is_not_stranded_when_the_winner_finishes_first(tmp_
     assert result.urls_deferred == [URL]
     applied = zotero.tags_on(winner_key) == loser_tags
     owed = [e["url_canonical"] for e in retry_queue_entries(db)] == [URL]
-    with known_defect():
-        assert applied or owed, (
-            f"the sighting was neither applied nor queued for retry; "
-            f"stranded in pending_tags: {peek_pending_tags(db, URL)}"
-        )
+    assert applied or owed, (
+        f"the sighting was neither applied nor queued for retry; "
+        f"stranded in pending_tags: {peek_pending_tags(db, URL)}"
+    )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="capture.py:460 set_zotero_key runs outside the try that queues an "
-    "issued POST, so a worker deadline landing there (e.g. while it waits on a "
-    "concurrent session's write lock) leaves an item behind a claim nothing revisits",
-)
 def test_a_deadline_after_the_post_returns_still_queues_the_url(tmp_path, monkeypatch):
     def deadline(*_a, **_k):
         raise HookTerminated("terminated by worker deadline 120s")
@@ -787,5 +771,48 @@ def test_a_deadline_after_the_post_returns_still_queues_the_url(tmp_path, monkey
     row = lookup_url(after, URL)
     assert zotero.posts == [row["pending_key"]] and zotero.posts[0] in zotero.items
     assert row["zotero_key"] == "", "the claim is left holding a created item"
-    with known_defect():
-        assert [e["url_canonical"] for e in retry_queue_entries(after)] == [URL]
+    assert [e["url_canonical"] for e in retry_queue_entries(after)] == [URL]
+
+
+@pytest.mark.parametrize(
+    ("running_root", "incidents"),
+    [("/roots/old", []), ("/roots/new", [(URL, "stale")])],
+    ids=["healthy-root", "stale-root"],
+)
+def test_a_deferred_sighting_the_loser_flushes_is_journalled_first(
+    tmp_path, monkeypatch, running_root, incidents
+):
+    """When the claim holder finished first, the deferred session applies its
+    own sighting -- a write to Zotero, so a stale root journals it like any other."""
+    winner_key = "WNNRKEY2"
+    db = tmp_path / "raced.db"
+    init_db(db)
+    assert reserve_url(db, URL, TODAY, pending_key=winner_key, now=NOW)
+    zotero = FakeZotero()
+    real_queue = capture_mod.queue_pending_tags
+
+    def queue_after_the_winner(db_path, url, tags):
+        zotero.items.add(winner_key)
+        assert set_zotero_key(db_path, url, winner_key, pending_key=winner_key)
+        _flush_pending(db_path, url, winner_key, zotero)
+        return real_queue(db_path, url, tags)
+
+    monkeypatch.setattr(capture_mod, "queue_pending_tags", queue_after_the_winner)
+    ledger = tmp_path / "health.db"
+    capture_message(
+        message=f"See {URL}",
+        project_slug="loser",
+        context="c",
+        today=TODAY,
+        db_path=db,
+        zotero=zotero,
+        title_fetcher=lambda _u: "T",
+        now=NOW,
+        incident_id="cap1",
+        running_root=running_root,
+        pinned_root="/roots/old",
+        ledger_path=ledger,
+    )
+    # Positive control: either way the sighting reached the item.
+    assert zotero.tags_on(winner_key) == {"seen:2026-08-22", "context:c", "project:loser"}
+    assert [(i["url"], i["kind"]) for i in open_incidents(ledger)] == incidents
