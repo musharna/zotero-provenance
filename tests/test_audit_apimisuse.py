@@ -363,11 +363,6 @@ def test_move_url_refuses_misuse_before_any_request(tmp_db: Path) -> None:
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="ZoteroClient.add_tags(key, 'tag') writes one tag per character to the item",
-)
 def test_add_tags_given_one_string_does_not_write_its_characters() -> None:
     fake = FakeZotero()
     fake.add(KEY, _item())
@@ -388,11 +383,6 @@ def test_add_tags_given_one_string_does_not_write_its_characters() -> None:
         assert written in (set(), {"project:home"}), f"wrote {sorted(written)}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="ZoteroClient.post_webpage_item(tags='tag') creates the item with one tag per character",
-)
 def test_post_webpage_item_given_one_string_does_not_post_its_characters() -> None:
     fake = FakeZotero()
     client = fake.client()
@@ -422,11 +412,6 @@ def test_post_webpage_item_given_one_string_does_not_post_its_characters() -> No
         assert posted in ([], ["seen:2026-12-15"]), f"posted {posted}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="sqlite_cache.queue_pending_tags(db, url, 'tag') queues one tag per character",
-)
 def test_queue_pending_tags_given_one_string_does_not_queue_its_characters(tmp_db: Path) -> None:
     init_db(tmp_db)
 

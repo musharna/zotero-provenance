@@ -44,12 +44,48 @@ def test_post_webpage_item_returns_key():
         title="Foo",
         access_date="2026-05-05",
         tags=["context:general", "seen:2026-05-05", "domain:fixturehost.org"],
+        item_key="ITEM123",
     )
     assert key == "ITEM123"
     assert "items" in captured["url"]
     assert captured["body"][0]["url"] == "https://fixturehost.org/foo"
     assert captured["body"][0]["collections"] == ["COLL123"]
     assert {"tag": "context:general"} in captured["body"][0]["tags"]
+
+
+def test_post_webpage_item_refuses_a_key_other_than_the_one_it_posted():
+    """The client chooses the key and Zotero stores the item under it. A
+    well-formed key naming some OTHER item was returned as this one's, and
+    capture would have indexed the URL to it."""
+
+    def answering(key):
+        def handler(req: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"successful": {"0": {"key": key}}, "failed": {}})
+
+        return ZoteroClient(
+            api_key="fake",
+            library_id="0000",
+            web_sources_collection_key="COLL123",
+            transport=httpx.MockTransport(handler),
+        )
+
+    kwargs = dict(url_canonical="https://e.org/", title="t", access_date="d", tags=[])
+    # Positive control: the posted key, confirmed, is the item's key.
+    assert answering("ABCD2345").post_webpage_item(**kwargs, item_key="ABCD2345") == "ABCD2345"
+    with pytest.raises(ZoteroError, match="WXYZ6789"):
+        answering("WXYZ6789").post_webpage_item(**kwargs, item_key="ABCD2345")
+
+
+def test_tag_writers_refuse_bytes_as_well_as_str():
+    """`bytes` iterates as ints, the same silent per-element walk a `str` makes."""
+    from zotero_capture.sqlite_cache import tag_list
+
+    # Positive control: any iterable of names comes back as a list of them.
+    assert tag_list(iter(["a", "b"])) == ["a", "b"]
+    with pytest.raises(TypeError, match="bytes"):
+        tag_list(b"project:home")
+    with pytest.raises(TypeError, match="str"):
+        tag_list("project:home")
 
 
 def test_query_by_tag_returns_items():

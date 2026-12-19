@@ -99,6 +99,26 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### The Zotero client: tags spelled out letter by letter, tag types lost, a foreign key trusted
+
+All four reproduced as strict-xfail tests on master before anything was changed.
+
+- **One tag passed as a string was written one character per tag.** A `str` is
+  itself a list of strings, so `add_tags(key, "project:home")`,
+  `post_webpage_item(tags="...")` and `queue_pending_tags(db, url, "...")` wrote
+  `p`, `r`, `o`, ... to the shared library. All three now raise `TypeError` on a
+  `str` or `bytes`. No caller in this repo passed one.
+- **Adding a tag turned every automatic tag on the item into a manual one.** The
+  PATCH replaces the whole tag array and rebuilt each tag as `{"tag": name}`, so
+  Zotero stored the missing `type` as 0. Kept tags are now written back as read.
+- **The key a POST response named was stored as the item's key.** The client
+  chooses the key and Zotero creates the item under it, but the response's key
+  was returned unchecked, so a response naming `../collections/X` or another
+  item became the index row's `zotero_key`. A key other than the one posted is
+  now a `ZoteroError`.
+- **`ZOTERO_API_BASE=` (set but empty) broke every request** with
+  `httpx.UnsupportedProtocol`. Empty now means unset, so the default is used.
+
 ### A bare URL over 10,000 characters was filed as a prefix of itself
 
 linkify-it-py 2.2.1 bounds each match at 10,000 characters past the scheme, and
