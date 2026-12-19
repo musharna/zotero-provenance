@@ -286,9 +286,11 @@ def test_a_missing_variable_names_it_and_never_echoes_the_values_present(
 
     assert cli.main(["--message", f"see {URL_A}", "--project", "p"]) == 0
 
+    # The secrets file named is the one the hooks read: clean_env points
+    # ZOTERO_SECRETS_FILE into the sandbox, so that is the path, not the default.
     expected = (
         "missing required environment variable(s): ZOTERO_WEBSOURCES_COLLECTION_KEY\n"
-        "Set them in your shell or in ~/.config/zotero-provenance/secrets.env"
+        f"Set them in your shell or in {env['ZOTERO_SECRETS_FILE']}"
         " (run `/zotero-setup` to create it)."
     )
     err = capsys.readouterr().err
@@ -489,12 +491,6 @@ def test_an_unexpected_failure_names_the_exception_type(tmp_db, caplog):
 # --- secrets ------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="an API key with a stray CR (CRLF secrets.env) is echoed by h11's "
-    "'Illegal header value' error into stderr, capture.log and the SessionStart health line",
-)
 def test_a_malformed_api_key_never_reaches_any_capture_log_surface(
     tmp_path, monkeypatch, capsys, zotero_server
 ):
@@ -520,7 +516,12 @@ def test_a_malformed_api_key_never_reaches_any_capture_log_surface(
     code, out, text = _run_hook_main(monkeypatch, capsys, base, bad, SECRET + "\r", f"see {URL_B}")
     assert code == 0
     [rec] = _records(text)
-    assert rec["urls_seen"] == 1  # the run happened and was recorded
+    # The run happened and was recorded: load_config refuses the CR before
+    # any request is built, as a configuration error naming the variable.
+    assert (rec["event"], rec["detail"].splitlines()[0]) == (
+        "configuration-error",
+        "ZOTERO_API_KEY contains whitespace or a control character.",
+    )
 
     capsys.readouterr()
     health_cli.main([])
@@ -532,16 +533,9 @@ def test_a_malformed_api_key_never_reaches_any_capture_log_surface(
         "SessionStart health output": health_out,
     }
     leaking = sorted(name for name, body in surfaces.items() if SECRET in body)
-    with known_defect():
-        assert leaking == []
+    assert leaking == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="--triage with a CR-terminated API key writes the key into stderr "
-    "(logging.exception traceback) and the capture-bootstrap-error event detail",
-)
 def test_a_triage_failure_never_writes_the_api_key(tmp_path, zotero_server):
     """The other handler: cli.main's top-level `except Exception`, which logs a
     traceback via the root logger and writes `type: message` into a bootstrap
@@ -588,8 +582,7 @@ def test_a_triage_failure_never_writes_the_api_key(tmp_path, zotero_server):
     proc, log = run(tmp_path / "bad", SECRET + "\r")
     surfaces = {"stderr": proc.stderr, "capture.log bootstrap event": log}
     leaking = sorted(name for name, body in surfaces.items() if SECRET in body)
-    with known_defect():
-        assert leaking == []
+    assert leaking == []
 
 
 def test_github_token_is_never_logged_and_a_gh_failure_is_bounded(monkeypatch, caplog):

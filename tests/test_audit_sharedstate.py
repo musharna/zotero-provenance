@@ -271,14 +271,6 @@ def test_load_config_with_a_mapping_reads_nothing_from_os_environ(
     assert cfg.state_dir == tmp_path / "home" / ".local" / "state" / "zotero-provenance"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason=(
-        "config._state_dir expands '~' with the process HOME, not the HOME in the "
-        "env mapping it was handed"
-    ),
-)
 @pytest.mark.parametrize("var", ["ZOTERO_CAPTURE_STATE_DIR", "XDG_STATE_HOME"])
 def test_state_dir_tilde_uses_the_home_of_the_mapping(tmp_path: Path, monkeypatch, var) -> None:
     process_home = tmp_path / "process-home"
@@ -292,8 +284,7 @@ def test_state_dir_tilde_uses_the_home_of_the_mapping(tmp_path: Path, monkeypatc
     want = sandbox / "st"
     if var == "XDG_STATE_HOME":
         want = want / "zotero-provenance"
-    with known_defect():
-        assert got == want, f"{var}='~/st' resolved under the process HOME: {got}"
+    assert got == want, f"{var}='~/st' resolved under the process HOME: {got}"
 
 
 @pytest.mark.xfail(
