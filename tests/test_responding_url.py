@@ -205,13 +205,10 @@ def test_the_column_is_added_to_an_index_that_predates_it(tmp_db: Path) -> None:
     last_outcome` because only 2 of 8 CLIs called `init_db`. Every fixture here
     calls it first, which is exactly what made that invisible -- so this one
     takes the column back OUT and then goes through the ordinary read path."""
-    from zotero_capture import sqlite_cache
-
     init_db(tmp_db)
     insert_url(tmp_db, RESOLVER, "KEY1", SEEN)
     with sqlite3.connect(tmp_db) as raw:
         raw.execute("ALTER TABLE url_index DROP COLUMN final_url")
-    sqlite_cache._SCHEMA_READY.discard(str(tmp_db))
 
     # A plain read, with no init_db in front of it.
     assert row_for_url(tmp_db, RESOLVER)["final_url"] == ""
