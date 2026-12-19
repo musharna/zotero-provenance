@@ -541,14 +541,6 @@ def test_a_claim_taken_with_a_naive_now_can_still_be_settled(tmp_db: Path) -> No
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason=(
-        "re-entering one OperationJournal reuses its op_id, so an interrupted second run "
-        "reads as ended and unfinished_operations never reports it"
-    ),
-)
 def test_a_journal_reused_for_a_second_run_still_reports_that_run_interrupted(
     tmp_db: Path,
 ) -> None:
@@ -579,14 +571,6 @@ def test_a_journal_reused_for_a_second_run_still_reports_that_run_interrupted(
         assert [(o["last_target"], o["steps"]) for o in unfinished] == [("K2", 1)], unfinished
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason=(
-        "OperationJournal.step() works without __enter__, so prune/apply_repair given an "
-        "un-entered journal record steps with no start and a killed pass is never reported"
-    ),
-)
 def test_a_pass_given_an_unentered_journal_is_still_reported_when_killed(tmp_db: Path) -> None:
     excluded = "http://localhost/admin"
     assert is_excluded(excluded)
