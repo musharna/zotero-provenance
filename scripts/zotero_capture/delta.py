@@ -42,11 +42,17 @@ def _has_tag(item: dict[str, Any], tag: str) -> bool:
     return any(t["tag"] == tag for t in item["data"].get("tags", []))
 
 
-def bucket_items(items: list[dict[str, Any]], *, run_started: date) -> dict[str, list]:
-    """Sort items by how their `seen:` history relates to this run."""
+def bucket_items(
+    items: list[dict[str, Any]], *, run_started: date, since: date = date.min
+) -> dict[str, list]:
+    """Sort items by how their `seen:` history relates to this run.
+
+    Only sightings on or after `since` count: a report over the last 30 days
+    must not call an item first seen today 'Persisting' because of a 2020 tag.
+    """
     buckets: dict[str, list] = {key: [] for key in BUCKET_KEYS}
     for item in items:
-        seen = seen_dates(item)
+        seen = [d for d in seen_dates(item) if d >= since]
         prior = [d for d in seen if d < run_started]
         today_seen = run_started in seen
         triaged = _has_tag(item, "triaged")
@@ -125,19 +131,20 @@ def emit_markdown(
     context_name: str,
     since_days: int,
 ) -> str:
-    buckets = bucket_items(items, run_started=run_started)
     # The same cutoff source_delta filters items by. A window wider than the
     # calendar reaches back to its start instead of raising OverflowError.
     span = min(max(since_days, 0), (run_started - date.min).days)
     cutoff = run_started - timedelta(days=span)
+    buckets = bucket_items(items, run_started=run_started, since=cutoff)
     prior_runs = sorted(
         {d for item in items for d in seen_dates(item) if cutoff <= d < run_started}
     )
 
     def history(item: dict[str, Any]) -> list[date]:
-        """Sightings as of this run. A later `seen:` tag (a report re-run with an
-        earlier --run-started) is not part of it; bucketing already ignores it."""
-        return [d for d in seen_dates(item) if d <= run_started]
+        """Sightings in the window as of this run, the ones bucketing counted. A
+        later `seen:` tag (a report re-run with an earlier --run-started) is not
+        part of it, and neither is one from before the window."""
+        return [d for d in seen_dates(item) if cutoff <= d <= run_started]
 
     lines = [
         NO_CAPTURE_MARKER,

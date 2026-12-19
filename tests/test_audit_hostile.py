@@ -759,11 +759,6 @@ def _source_delta(tmp_path: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="source_delta: --since past date range and a bad --run-started raise tracebacks the --since validator exists to prevent",
-)
 @pytest.mark.parametrize(
     "args, flag",
     [
