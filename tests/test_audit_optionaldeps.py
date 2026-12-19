@@ -162,11 +162,6 @@ def test_check_deps_passes_a_complete_interpreter_and_names_a_missing_package(
     assert lines[1:] == [f"zotero-provenance: {sys.executable} cannot import: httpx", FIX_HINT]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="hooks/lib.sh zp_check_deps omits defusedxml, which title_fetcher imports at module scope",
-)
 def test_check_deps_names_a_missing_defusedxml(tmp_path: Path) -> None:
     env = _env(tmp_path, PYTHONPATH=str(_shadow(tmp_path, "defusedxml")))
 
@@ -193,11 +188,6 @@ def test_check_deps_names_a_missing_defusedxml(tmp_path: Path) -> None:
     assert json.loads(log.read_text().splitlines()[0])["missing"] == "defusedxml"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="hooks/lib.sh zp_check_deps returns 0 for an interpreter that does not exist",
-)
 def test_check_deps_refuses_an_interpreter_that_does_not_exist(tmp_path: Path) -> None:
     # Positive control.
     ok_log = tmp_path / "ok.log"
@@ -219,12 +209,6 @@ def test_check_deps_refuses_an_interpreter_that_does_not_exist(tmp_path: Path) -
 
 
 @requires_jq
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="capture-stop.sh with defusedxml absent writes a raw ImportError traceback, "
-    "not a missing-dependencies record",
-)
 def test_stop_hook_records_a_missing_defusedxml_rather_than_a_traceback(
     tmp_path: Path,
 ) -> None:
@@ -254,12 +238,6 @@ def test_stop_hook_records_a_missing_defusedxml_rather_than_a_traceback(
 
 
 @requires_jq
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="capture-stop.sh with an absent interpreter logs only an undated plaintext "
-    "`timeout: failed to run command` line",
-)
 def test_stop_hook_with_no_interpreter_leaves_a_dated_record(tmp_path: Path) -> None:
     text = "see https://fixturehost.org/paper"
 
