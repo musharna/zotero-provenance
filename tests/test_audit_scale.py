@@ -479,12 +479,6 @@ def _nested_list(levels: int, url: str) -> str:
     return "\n".join(lines)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="a markdown list nested 10 deep halts markdown-it's block parse (maxNesting=20), "
-    "dropping that URL and every citation after it in the message",
-)
 def test_a_deeply_nested_outline_does_not_drop_the_citations_after_it():
     before, deep, after = (
         "https://before.org/a",

@@ -80,12 +80,6 @@ class _FakeZotero:
         return httpx.Response(204)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="canonicalize() keeps URL userinfo, so a password or token in a cited URL "
-    "is POSTed to the synced Zotero library and stored in the local index",
-)
 def test_a_credential_in_a_cited_url_never_leaves_the_machine(tmp_path) -> None:
     """A git remote with a token in it is ordinary assistant output.
 
