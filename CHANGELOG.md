@@ -99,6 +99,30 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### `snapshot`/`verify`: a 429 at `--sleep 0` was not waited out, and four more
+
+All five reproduced on master as strict-xfail tests before anything was changed.
+
+- **The request right after a 429 went out at once at `--sleep 0`.** The pacer
+  recorded no request time while the interval was 0, so the penalty a 429 (or
+  its `Retry-After`) set had nothing to be measured from. Every request is now
+  timed, and the next one waits the penalty.
+- **A negative or NaN `sleep_s` cancelled 429 backoff.** `snapshot()` and
+  `verify()` now refuse it with `ValueError` before fetching anything, as
+  `backfill` and `prune` already did; the CLI already refused it.
+- **A page of repeated chunks stalled `verify` quadratically.** Two reads of a
+  zero-filled body or a table of identical rows were aligned with difflib, whose
+  work grows with the square of a repeated unit's count. The agreed set is now a
+  multiset intersection, linear in the chunks; the stored sketch was already
+  order-free, so only `covers_bytes` can differ, and only upward for a page whose
+  content moved between two reads.
+- **A short fresh sketch against a full stored one scored 1.0.** The bottom-k
+  window took k from the smaller sketch, so a document that kept 10 of its 128+
+  chunks read `stable_unchanged`. k is now the sketch size: 10/128 here.
+- **`parent_url` raised on an unparseable authority** (`https://[::1`) instead
+  of answering None. The snapshot report also printed "of those partial" under
+  `unreachable`; it counts hashed rows and now sits under `hashed`.
+
 ### A bare URL over 10,000 characters was filed as a prefix of itself
 
 linkify-it-py 2.2.1 bounds each match at 10,000 characters past the scheme, and

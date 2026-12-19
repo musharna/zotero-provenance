@@ -37,13 +37,14 @@ becoming "gone".
 
 from __future__ import annotations
 
-import difflib
 import hashlib
 import logging
+import math
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, NamedTuple
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlunsplit
 
 import httpx
 
@@ -296,17 +297,25 @@ def stable_digest(first: PageRead, second: PageRead) -> StableRead | None:
     page that genuinely rebuilds itself between two reads, which over 38 live
     pairs was 5 of them: news pages and dashboards, 13% to 24% of their bytes
     actually different three seconds apart.
+
+    Agreement is a multiset intersection: each unit both reads hold, counted
+    as many times as the read holding it fewer times. The sketch built from it
+    is order- and multiplicity-free, so the only thing an ordered alignment
+    could add is `covers_bytes`, and the one it used (difflib's
+    SequenceMatcher, autojunk off) is quadratic in a REPEATED unit: a
+    zero-filled body or a table of identical rows walked every occurrence for
+    every occurrence, and MAX_UNIT_DIGESTS allows 200,000 of them. This is
+    linear in the units of both reads.
     """
     left, right = first.units, second.units
     if left is None or right is None:
         return None
-    matcher = difflib.SequenceMatcher(
-        None, [x.digest for x in left], [x.digest for x in right], autojunk=False
-    )
+    unmatched = Counter(unit.digest for unit in right)
     agreed: list[UnitRead] = []
-    for tag, i1, i2, _j1, _j2 in matcher.get_opcodes():
-        if tag == "equal":
-            agreed.extend(left[i1:i2])
+    for unit in left:
+        if unmatched[unit.digest] > 0:
+            unmatched[unit.digest] -= 1
+            agreed.append(unit)
     total = sum(x.nbytes for x in left)
     kept = sum(x.nbytes for x in agreed)
     if total <= 0 or kept / total < MIN_STABLE_COVERAGE:
@@ -415,8 +424,12 @@ def stable_similarity(stored: str, fresh: str) -> float | None:
         return len(a & b) / len(a | b)
     # Bottom-k. Over the k smallest values of the union, the fraction present in
     # both -- sampling both sets at the same points, which is what makes this an
-    # estimate of overlap rather than of size.
-    k = min(SKETCH_SIZE, len(a), len(b))
+    # estimate of overlap rather than of size. k is SKETCH_SIZE, not the smaller
+    # sketch: at least one set was truncated, so the union holds k values, and
+    # its bottom k all lie in a | b. Taking k from a 10-value sketch made the
+    # window the 10 smallest -- all shared -- and scored a document that kept
+    # 10 of its 128+ chunks as 1.0.
+    k = SKETCH_SIZE
     window = sorted(a | b)[:k]
     return sum(1 for value in window if value in a and value in b) / k
 
@@ -683,9 +696,13 @@ STABLE_REBASELINED = "stable_rebaselined"
 def parent_url(url: str) -> str | None:
     """The container one level up, or None at the root of a site.
 
-    Used to ask whether a 404 sits inside a subtree we cannot see at all.
+    Used to ask whether a 404 sits inside a subtree we cannot see at all. An
+    authority `urlsplit` cannot parse names no container either, so it is None
+    too, through `split_url` rather than a bare `urlsplit` that raises.
     """
-    parts = urlsplit(url)
+    parts = split_url(url)
+    if parts is None:
+        return None
     path = parts.path.rstrip("/")
     if "/" not in path.strip("/"):
         # One segment or none: the parent is the site root, and a site root that
@@ -921,6 +938,12 @@ class _HostPacer:
         sleeper: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
+        # Refused here, before either pass fetches anything. A negative or NaN
+        # base did not fail: it cancelled the penalty a 429 adds (-1 + 1.0 is
+        # 0, and NaN compares false with every remaining wait), so a host that
+        # said "slow down" was sent the next request at once.
+        if not (math.isfinite(sleep_s) and sleep_s >= 0):
+            raise ValueError(f"sleep_s must be a finite number of seconds >= 0, got {sleep_s!r}")
         self._sleep_s = sleep_s
         self._sleeper = sleeper
         self._monotonic = monotonic
@@ -976,7 +999,7 @@ class _HostPacer:
     def wait(self, url: str) -> None:
         host = _host_of(url)
         interval = self._sleep_s + self._penalty.get(host, 0.0)
-        if not interval or not host:
+        if not host:
             # No authority, no host to space requests to: every such URL would
             # otherwise share the one key "" and wait on each other for nothing.
             return
@@ -990,7 +1013,8 @@ class _HostPacer:
         # counts toward it. Stamped unconditionally for the same reason: a dead
         # link and an oversized page are requests the host answered, and on an
         # old corpus a long run of failures is the likeliest way to end up
-        # sprinting through one site.
+        # sprinting through one site. Even at interval 0: the request a 429
+        # answers is the one the NEXT request's penalty is measured from.
         self._last[host] = self._monotonic()
 
 
@@ -1521,8 +1545,9 @@ def format_snapshot_report(result: SnapshotResult, *, dry_run: bool) -> list[str
     ]
     lines.append(f"examined      : {result.examined}")
     lines.append(f"hashed        : {result.hashed}")
-    lines.append(f"unreachable   : {result.unreachable}")
+    # Under `hashed`: a partial row is one that WAS hashed, to the cap.
     lines.append(f"  of those partial: {result.partial}")
+    lines.append(f"unreachable   : {result.unreachable}")
     if result.internal_errors:
         lines.append(f"OUR BUGS      : {result.internal_errors}  (nothing recorded)")
     lines.append(f"stamp refused : {result.stamp_refused}")

@@ -491,11 +491,6 @@ def test_snapshot_report_golden():
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="snapshot report prints the partial-hash count as a subset of 'unreachable'",
-)
 def test_snapshot_report_partial_count_sits_under_hashed():
     """snapshot.py:1473 indents "of those partial" under "unreachable", but
     snapshot.py:1166-1168 counts `partial` only for rows that WERE hashed. A run
