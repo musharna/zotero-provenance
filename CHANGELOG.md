@@ -99,6 +99,39 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### Titles taken from the wrong thing, or not taken at all
+
+All reproduced on master by strict-xfail audit tests before anything changed.
+
+- **A GitHub deep link was titled as its repository.** An issue, a pull request
+  or a file was resolved through `/repos/{owner}/{repo}`, so two issues of one
+  repo became the same title. Only a repository root is asked about now (the
+  same `repo_slug` the visibility check uses); deep links get their own page's
+  title.
+- **`https://github.com/../user` sent `GITHUB_TOKEN` to `api.github.com/user`.**
+  The unvalidated `..` collapsed `/repos/` out of the API path. A path that
+  names no repository is not sent to the API at all.
+- **A whitespace-only `GITHUB_TOKEN` was sent as `Bearer   `**, which GitHub
+  answers 401. Blank is now no token, as it already was for the visibility check.
+- **A GitHub answer whose `full_name` was not a string crashed the capture of
+  that URL**, and a non-string `description` was written into the title as its
+  Python repr. Neither is taken now.
+- **Identifier APIs were read without a limit.** The DOI, arXiv, PubMed and
+  GitHub answers were buffered whole; they now stop at the 256 KiB a page read
+  stops at, and an answer larger than that falls back to the page.
+- **Old-style arXiv ids (`hep-th/9711200`, `math.GT/0309136`) were never
+  resolved** and fell through to the scrape arXiv refuses.
+- **An inline SVG's `<title>`, an icon label, became the page's title** on a page
+  with no HTML title of its own. `<svg>` and `<math>` titles are no longer the
+  document's.
+- **A charset declared only in the HTTP `Content-Type` header was ignored**, so a
+  KOI8-R, Windows-1251, Shift_JIS, ISO-8859-7 or EUC-KR title with no
+  `<meta charset>` was stored as Latin mojibake. The header's charset is tried
+  first.
+- **Half of a surrogate pair in a CSL-JSON title stopped the item POST**: the
+  title could not be UTF-8 encoded, so nothing was sent. It is now replaced by
+  U+FFFD and the item is filed.
+
 ### A bare URL over 10,000 characters was filed as a prefix of itself
 
 linkify-it-py 2.2.1 bounds each match at 10,000 characters past the scheme, and

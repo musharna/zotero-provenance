@@ -680,12 +680,6 @@ _RESOLVER_CASES = {
 }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="the DOI/arXiv/PubMed/GitHub resolvers read the whole API response with client.get, "
-    "uncapped, while the HTML path stops at MAX_BYTES",
-)
 @pytest.mark.parametrize("case", sorted(_RESOLVER_CASES))
 def test_identifier_resolvers_read_no_more_than_the_page_path_does(case):
     url, api_host, ctype, head, tail, title = _RESOLVER_CASES[case]
@@ -706,8 +700,7 @@ def test_identifier_resolvers_read_no_more_than_the_page_path_does(case):
     huge_api = CountingStream(head + b"a" * 8_000_000 + tail)
     client = _fetch_client({api_host: (ctype, huge_api)})
     title_fetcher.fetch_title(url, client=client)
-    with known_defect():
-        assert huge_api.served <= ceiling, f"pulled {huge_api.served} bytes > {ceiling}"
+    assert huge_api.served <= ceiling, f"pulled {huge_api.served} bytes > {ceiling}"
 
 
 class _ScanWork:
