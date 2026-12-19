@@ -99,6 +99,29 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### Configuration: a CRLF secrets file, a custom secrets path and the state dir
+
+All five reproduced on master as strict-xfail tests before anything changed.
+
+- **A secrets file saved with CRLF line endings broke every capture.** The hooks
+  `source` it, so each value arrives ending in a carriage return. `load_config`
+  checked only that the value was non-empty, so the first thing to notice was
+  httpx, refusing the URL with `InvalidURL` on every capture. A required value
+  holding whitespace or a control character is now a `ConfigError` that names
+  the variable (never its value) and says to re-save the file with LF endings.
+- **The missing-credentials message named a file nothing read.** It always
+  pointed to `~/.config/zotero-provenance/secrets.env`, even when
+  `ZOTERO_SECRETS_FILE` sent the hooks to another file. It now names the file
+  the hooks actually source.
+- **`~` in `ZOTERO_CAPTURE_STATE_DIR` or `XDG_STATE_HOME` was expanded with the
+  process `HOME`**, not the `HOME` of the environment `load_config` was handed.
+- **An empty `HOME` gave a state dir relative to the working directory**
+  (`.local/state/zotero-provenance`), while the hooks wrote their log under
+  `/.local/state/zotero-provenance`. The two now agree.
+- **A relative `XDG_STATE_HOME` was used as-is**, so the dedup index and log
+  moved with the hook's working directory. The XDG spec says to ignore it, and
+  the default under `HOME` is now used instead.
+
 ### A bare URL over 10,000 characters was filed as a prefix of itself
 
 linkify-it-py 2.2.1 bounds each match at 10,000 characters past the scheme, and

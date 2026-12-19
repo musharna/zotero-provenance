@@ -212,12 +212,6 @@ def test_load_config_without_argument_reads_os_environ(monkeypatch, tmp_path):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="config.py:66 the missing-credentials error always names the default secrets "
-    "path, even when ZOTERO_SECRETS_FILE points the hooks at another file",
-)
 def test_missing_message_names_the_secrets_file_actually_in_use(tmp_path):
     custom = str(tmp_path / "elsewhere" / "zp.env")
     env = {"ZOTERO_LIBRARY_ID": "1", "HOME": "/h"}
@@ -228,17 +222,10 @@ def test_missing_message_names_the_secrets_file_actually_in_use(tmp_path):
         load_config({**env, "ZOTERO_SECRETS_FILE": custom})
     # The hooks source $ZOTERO_SECRETS_FILE, not the default; telling the user
     # to edit the default sends them to a file nothing reads.
-    with known_defect():
-        assert custom in str(exc.value)
+    assert custom in str(exc.value)
     assert DEFAULT_SECRETS_FILE not in str(exc.value)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="config.py:61 a CR left by a CRLF secrets file is accepted in a required "
-    "value; build_client then fails every capture with httpx.InvalidURL, not a ConfigError",
-)
 def test_carriage_return_from_a_crlf_secrets_file_is_a_config_error(tmp_path):
     # Real bash sources a CRLF file the way hooks/lib.sh does. No
     # ZOTERO_LIBRARY_TYPE line: it is optional, and when present its own
@@ -273,9 +260,8 @@ def test_carriage_return_from_a_crlf_secrets_file_is_a_config_error(tmp_path):
             web_sources_collection_key="C",
             transport=httpx.MockTransport(lambda r: httpx.Response(200)),
         )
-    with known_defect(pytest.fail.Exception):
-        with pytest.raises(ConfigError) as exc:
-            load_config({**FULL, "ZOTERO_LIBRARY_ID": library_id})
+    with pytest.raises(ConfigError) as exc:
+        load_config({**FULL, "ZOTERO_LIBRARY_ID": library_id})
     assert "ZOTERO_LIBRARY_ID" in str(exc.value)
 
 
@@ -333,32 +319,17 @@ def test_hooks_and_python_agree_on_the_state_dir(tmp_path):
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="config.py:53 with HOME set but empty, Python resolves the relative "
-    "'.local/state/zotero-provenance' while hooks/lib.sh resolves "
-    "'/.local/state/zotero-provenance'",
-)
 def test_hooks_and_python_agree_on_the_state_dir_when_home_is_empty(tmp_path):
     assert _bash_state_dir(_bash_env(tmp_path)) == str(_state_dir(_bash_env(tmp_path)))
     env = _bash_env(tmp_path, HOME="")
-    with known_defect():
-        assert _bash_state_dir(env) == str(_state_dir(env))
+    assert _bash_state_dir(env) == str(_state_dir(env))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="config.py:49-51 a relative XDG_STATE_HOME is used as-is, so the dedup index "
-    "and log follow the hook's working directory (XDG spec: relative paths are invalid)",
-)
 def test_relative_xdg_state_home_is_ignored():
     assert _state_dir({"HOME": "/h", "XDG_STATE_HOME": "/abs"}) == Path("/abs/zotero-provenance")
-    with known_defect():
-        assert _state_dir({"HOME": "/h", "XDG_STATE_HOME": "rel/state"}) == Path(
-            "/h/.local/state/zotero-provenance"
-        )
+    assert _state_dir({"HOME": "/h", "XDG_STATE_HOME": "rel/state"}) == Path(
+        "/h/.local/state/zotero-provenance"
+    )
 
 
 # --------------------------------------------------------------------------
