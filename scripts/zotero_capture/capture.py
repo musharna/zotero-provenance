@@ -347,6 +347,7 @@ def capture_message(
                 context=context or DEFAULT_CONTEXT,
                 origin=origin,
                 now=now.isoformat(),
+                seen_date=today.isoformat(),
             ):
                 result.claims_recorded += 1
         except Exception as e:

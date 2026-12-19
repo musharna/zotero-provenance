@@ -99,6 +99,22 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### `show_claims.py` dated an evening claim a day late
+
+A claim's line showed the UTC date of its last sighting, while the `seen:` tag
+and accessDate of the same capture carry the local date, so an evening capture
+west of UTC was listed under the next day. The claim index now stores the day a
+sighting is filed under (a new `claim_link.last_seen_date` column, added by
+migration) and lists that. Rows written before this keep showing the date they
+always did: their local day was never recorded.
+
+### `search_claims` let a negative limit through as "no limit"
+
+It handed the limit to SQLite, which reads `LIMIT -1` as unbounded, where every
+other listing in the index refuses a negative limit with `ValueError`. It now
+follows the same rule; `limit=None` asks for every match. `show_claims.py
+--limit -1` still lists every match.
+
 ### A bare URL over 10,000 characters was filed as a prefix of itself
 
 linkify-it-py 2.2.1 bounds each match at 10,000 characters past the scheme, and
