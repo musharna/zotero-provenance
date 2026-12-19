@@ -793,12 +793,6 @@ def _two_identical_reads(body: bytes) -> tuple[snapshot.PageRead, int]:
     return read, len(units)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="stable_digest aligns units with difflib.SequenceMatcher(autojunk=False), which is "
-    "quadratic when a document repeats one unit, e.g. a zero-filled file up to the 32 MiB cap",
-)
 def test_stable_digest_work_grows_linearly_with_a_repetitive_document():
     size = 200 * 1024
     varied, n_varied = _two_identical_reads(os.urandom(size))

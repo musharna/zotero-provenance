@@ -778,11 +778,6 @@ def _inner_loop_steps(fn) -> int:
     return steps[0]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="stable_digest aligns chunk lists with autojunk=False: quadratic in repeated chunks",
-)
 def test_aligning_two_reads_costs_work_linear_in_their_chunks():
     """snapshot.py:301-303. verify() calls `stable_digest` whenever two reads of
     a page differ (a nonce is enough). With `autojunk=False`, a chunk that
@@ -898,11 +893,6 @@ def _pacer(base: float):
     return snap._HostPacer(base, sleeper=sleeper, monotonic=lambda: clock[0]), slept
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="at --sleep 0 the first request after a 429 is sent with no wait at all",
-)
 def test_a_host_that_asked_for_room_gets_it_on_the_very_next_request():
     """snapshot.py:951-965. `wait()` returns before stamping `_last` whenever the
     interval is 0, so at `--sleep 0` no request time is ever recorded. After a

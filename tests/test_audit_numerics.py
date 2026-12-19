@@ -155,12 +155,19 @@ def test_similarity_samples_both_full_sketches_at_the_same_points() -> None:
     assert stable_similarity(a, a) == 1.0
 
 
-def test_similarity_window_shrinks_to_the_smaller_complete_sketch() -> None:
-    """k = min(128, |A|, |B|): a full sketch against a 3-value one compares 3."""
+def test_similarity_window_stays_sketch_size_against_a_smaller_complete_sketch() -> None:
+    """k = 128 even when one sketch holds 3 values: a full sketch against a 3-value one.
+
+    This pinned k = min(128, |A|, |B|) and 2/3 until the fix wave of
+    2026-12-19, which is the defect test_audit_boundary_values.py
+    `test_similarity_does_not_jump_when_the_stored_sketch_reaches_sketch_size`
+    documents: B is the whole set {0, 2, 10000} and A holds at least 128
+    values, so the true Jaccard is at most 3/128, and 2/3 overclaimed it 40-fold.
+    """
     a = _sketch(range(0, SKETCH_SIZE))
     b = _sketch({0, 2, 10_000})
-    # Window = the 3 smallest of the union = {0, 1, 2}; 0 and 2 are in both.
-    assert stable_similarity(a, b) == 2 / 3
+    # Window = the 128 smallest of the union = 0..127; 0 and 2 are in both.
+    assert stable_similarity(a, b) == 2 / SKETCH_SIZE
 
 
 def test_similarity_of_unreadable_or_empty_sketches() -> None:
@@ -385,11 +392,6 @@ def test_the_wait_is_the_interval_minus_time_already_spent() -> None:
     assert slept == [1.5]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="with --sleep 0 the request right after a 429 ignores Retry-After entirely",
-)
 def test_retry_after_is_honoured_on_the_next_request_even_with_no_base_interval() -> None:
     """snapshot.py:951-952. `wait` returns before stamping when the interval is
     0, which it is for every host before its first 429 when `sleep_s` is 0 (the
