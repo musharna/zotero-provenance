@@ -650,11 +650,6 @@ def test_the_address_guard_resolves_once_per_hop():
     assert lookups == ["first.fixturehost.org", "second.fixturehost.org"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="the capture CLI builds a new HTTP client (connection pool) for every cited URL",
-)
 def test_one_capture_builds_one_fetch_client_for_all_its_urls(tmp_path, monkeypatch):
     """cli.py:517 passes bare `fetch_title`, whose docstring asks batch callers
     for a shared client; with none, `_fetch_title_raw` (title_fetcher.py:371-372)

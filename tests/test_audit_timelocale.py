@@ -238,12 +238,6 @@ EM_DASH_MESSAGE = "The survey — see https://fixturehost.org/a for the method."
 
 @LINUX_ONLY
 @pytest.mark.parametrize("mode", _mode_params())
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="cli.py:470/361 decodes the hook's UTF-8 stdin with the locale codec: "
-    "under a non-UTF-8 locale a non-ASCII message loses or garbles its claim link",
-)
 def test_stdin_message_keeps_its_claim_under_a_non_utf8_locale(tmp_path, mode, request):
     args = ["--project", "proj", "--message-from-stdin"]
     stdin = EM_DASH_MESSAGE.encode("utf-8")
@@ -266,13 +260,6 @@ def test_stdin_message_keeps_its_claim_under_a_non_utf8_locale(tmp_path, mode, r
 
 @LINUX_ONLY
 @pytest.mark.parametrize("mode", _mode_params())
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="cli.py:495 derives the project slug from --cwd as decoded by the locale: "
-    "a non-ASCII project directory under a non-UTF-8 locale is never captured (ascii) "
-    "or is tagged with a mojibake project name (latin1)",
-)
 def test_non_ascii_project_directory_is_tagged_by_its_name_under_a_non_utf8_locale(
     tmp_path, mode, request
 ):
