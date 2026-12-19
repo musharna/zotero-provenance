@@ -417,11 +417,6 @@ def test_a_collection_page_that_is_not_a_list_is_an_error(page):
         list(zotero.iter_collection_items(limit=2, retry_sleep_s=0))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="zotero_client.post_webpage_item returns any server-supplied key; ZOTERO_KEY_RE exists but nothing checks it",
-)
 def test_a_returned_key_that_is_not_a_zotero_key_is_refused():
     """The client chooses the item key and posts it; the key it RETURNS is read
     back from the response and stored as the row's zotero_key, then spliced

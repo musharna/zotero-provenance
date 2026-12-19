@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import secrets
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -487,6 +487,19 @@ def reserve_url(
     return cursor.rowcount == 1
 
 
+def tag_list(tags: Iterable[str]) -> list[str]:
+    """`tags` as a list of names, refusing a bare string.
+
+    A `str` is itself an iterable of strings, so every tag writer that took
+    "some iterable of names" read `"project:home"` as ten one-letter tags and
+    wrote them to the shared library without a sound. The writers that accept
+    tags call this before they iterate, so the refusal is stated once.
+    """
+    if isinstance(tags, (str, bytes)):
+        raise TypeError(f"tags must be a collection of tag names, not one {type(tags).__name__}")
+    return list(tags)
+
+
 def queue_pending_tags(db_path: Path, url_canonical: str, tags: list[str]) -> None:
     """Remember tags that could not be applied yet, so the sighting is not lost.
 
@@ -495,6 +508,7 @@ def queue_pending_tags(db_path: Path, url_canonical: str, tags: list[str]) -> No
     still in flight. Dropping it silently lost that occurrence for good if the
     URL was never cited again.
     """
+    tags = tag_list(tags)
     with closing(_connect(db_path)) as conn:
         conn.executemany(
             "INSERT OR IGNORE INTO pending_tags (url_canonical, tag) VALUES (?, ?)",
