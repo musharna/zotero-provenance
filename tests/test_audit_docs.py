@@ -17,6 +17,7 @@ names the file and the drift; the PR body lists them with what a reader sees.
 from __future__ import annotations
 
 import hashlib
+import importlib.metadata
 import importlib.util
 import ipaddress
 import json
@@ -112,19 +113,20 @@ def _readme_pip_line() -> set[str]:
     return {p.lower() for p in m.group(1).split()}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="README.md:37 pip line installs five packages; defusedxml (pyproject runtime dep, "
-    "imported at module scope by title_fetcher) is missing, so the hook cannot start",
-)
 def test_readme_pip_line_installs_every_runtime_dependency() -> None:
-    """README: "The hooks need python3 3.11.5+, five packages on that interpreter"."""
+    """README: "The hooks need python3 3.11.5+, six packages on that interpreter"."""
     named = _readme_pip_line()
     declared = {_dist_name(r) for r in PYPROJECT["project"]["dependencies"]}
     # Positive control: every package the README names is a real declared dependency,
     # so the line was parsed and the comparison is between like things.
-    assert named == {"httpx", "beautifulsoup4", "idna", "linkify-it-py", "markdown-it-py"}
+    assert named == {
+        "httpx",
+        "beautifulsoup4",
+        "idna",
+        "linkify-it-py",
+        "markdown-it-py",
+        "defusedxml",
+    }
     assert named <= declared
     # The claim: following the README line yields an interpreter that can run the hooks.
     with known_defect():
@@ -161,12 +163,6 @@ def _check_deps(py: Path, log: Path, env: dict[str, str]) -> subprocess.Complete
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="hooks/lib.sh:71 zp_check_deps probes 5 modules but not defusedxml, so a missing "
-    "defusedxml passes the check and the hook dies on a raw ImportError it promises to prevent",
-)
 def test_hook_dependency_probe_names_every_import_the_capture_needs(tmp_path: Path) -> None:
     """lib.sh: "Report a missing dependency as a sentence instead of a traceback"."""
     env = clean_env(tmp_path / "state")
@@ -197,6 +193,28 @@ def test_hook_dependency_probe_names_every_import_the_capture_needs(tmp_path: Pa
     # The claim: the probe reports it instead of letting the hook crash on it.
     with known_defect():
         assert _check_deps(py, log, env).returncode == 1
+
+
+def test_hook_dependency_probe_is_the_declared_runtime_dependency_list() -> None:
+    """lib.sh's probe list is pyproject's dependencies, spelled by import name.
+
+    The list is kept by hand in shell, apart from pyproject, and it drifted once:
+    defusedxml was declared and imported at module scope but never probed.
+    """
+    lists = [
+        m.group(1)
+        for line in (HOOKS / "lib.sh").read_text().splitlines()
+        if (m := re.fullmatch(r'\s*local need="([^"]*)"', line))
+    ]
+    assert len(lists) == 1, "zp_check_deps no longer declares its probe list as `local need=`"
+    probed = lists[0].split()
+    owners = importlib.metadata.packages_distributions()
+    # Positive control: every probed module resolves to an installed distribution,
+    # so the comparison below is between like things.
+    assert probed and all(owners.get(mod) for mod in probed), probed
+    covered = {_dist_name(d) for mod in probed for d in owners[mod]}
+    declared = {_dist_name(r) for r in PYPROJECT["project"]["dependencies"]}
+    assert covered == declared
 
 
 def test_documented_console_scripts_and_module_entry_point_exist(tmp_path: Path) -> None:
