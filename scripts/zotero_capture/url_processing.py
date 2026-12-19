@@ -135,9 +135,12 @@ _MD = MarkdownIt("commonmark", {"maxNesting": 100})
 # A URL's own delimiters, as RFC 3986 reserves them. A character reference that
 # spells one of these is kept as written, everywhere a URL is read from: the
 # entity table holds "&sol;" for "/" and "&num;" for "#", so decoding them
-# stores a different resource than the one cited. "&amp;" alone is decoded:
-# it is the one reference a URL picks up merely by being written into HTML,
-# and folding it back cannot move a path segment or invent a query. Every
+# stores a different resource than the one cited. "&" alone is decoded, in
+# every spelling ("&amp;", "&AMP;", "&#38;", "&#x26;"): it is the one character
+# a URL has escaped merely by being written into HTML, and folding it back
+# cannot move a path segment or invent a query. Judged by the character, not
+# the spelling: matching "&amp;" alone kept "&AMP;" literal and split one
+# source into two items. Every
 # other reference is decoded as markdown-it decodes it, so "&quot;" still ends
 # the URL it closes.
 _URL_DELIMITERS = frozenset(":/?#[]@!$&'()*+,;=")
@@ -148,9 +151,8 @@ _REFERENCE_RE = re.compile(r"&([A-Za-z#][A-Za-z0-9]{1,31});")
 
 def _is_kept_reference(reference: str, name: str) -> bool:
     """Whether a reference stays as written, by the rule above."""
-    if reference == "&amp;":
-        return False
-    return replaceEntityPattern(reference, name) in _URL_DELIMITERS
+    decoded = replaceEntityPattern(reference, name)
+    return decoded != "&" and decoded in _URL_DELIMITERS
 
 
 def _entity_rule(state, silent: bool) -> bool:

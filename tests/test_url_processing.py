@@ -621,3 +621,18 @@ def test_a_deep_blockquote_does_not_drop_the_citations_after_it():
     for depth in (5, 30):
         message = f"First {before}.\n\n{'> ' * depth}see {deep}\n\nFinally {after} too.\n"
         assert extract_urls(message) == [before, deep, after], depth
+
+
+@pytest.mark.parametrize("reference", ["&amp;", "&AMP;", "&#38;", "&#x26;"])
+def test_every_spelling_of_an_escaped_ampersand_lands_on_the_plain_url(reference):
+    """The exception is the CHARACTER an HTML writer must escape, not one
+    spelling of it: "&AMP;" and "&#38;" kept as written split one source into
+    two items, in prose, a link and an anchor alike."""
+    plain = "https://fixturehost.org/p?a=1&b=2"
+    escaped = f"https://fixturehost.org/p?a=1{reference}b=2"
+    for written in (f"see {escaped} now", f"[x]({escaped})", f'<a href="{escaped}">x</a>'):
+        assert extract_urls(written) == [plain], written
+    # Positive control: a reference that spells any OTHER delimiter is kept.
+    assert extract_urls("see https://fixturehost.org/a&sol;b now") == [
+        "https://fixturehost.org/a&sol;b"
+    ]

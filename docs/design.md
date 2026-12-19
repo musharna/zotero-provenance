@@ -185,11 +185,11 @@ mention in backticks will be missed — write it as prose or a link to capture i
 
 Separately, `&amp;` in a URL is decoded before storing, so a link copied out of
 rendered markup (`?a=1&amp;b=2`) lands on the same item as the plain form
-instead of duplicating it. It is the only reference decoded into one of the
-URL's own delimiters: the full HTML entity table contains them (`&sol;` is `/`,
-`&num;` is `#`), and decoding those would silently store a different resource
-than the one cited, so they are kept as written, in prose, a markdown link and
-an `<a href>` alike.
+instead of duplicating it, as is every other spelling of `&` (`&AMP;`, `&#38;`).
+It is the only character decoded into one of the URL's own delimiters: the full
+HTML entity table contains them (`&sol;` is `/`, `&num;` is `#`), and decoding
+those would silently store a different resource than the one cited, so they are
+kept as written, in prose, a markdown link and an `<a href>` alike.
 
 This plugin's own reports — `/source-delta` in particular — show URLs in
 backticks and carry a marker that suppresses capture for the whole message.
