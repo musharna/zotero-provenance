@@ -99,6 +99,15 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### A deeply nested installed `plugin.json` lost the message being captured
+
+The stale-root guard reads the installed manifest's version and treats an
+unreadable manifest as UNKNOWN, which does not refuse. It caught `OSError` and
+`ValueError` only, but `json.loads` raises `RecursionError` on nesting past the
+interpreter's limit, so a manifest of a million `[` raised out of
+`capture_message` and the message was never captured. That manifest now reads
+as UNKNOWN like any other unreadable one, and capture proceeds.
+
 ### A bare URL over 10,000 characters was filed as a prefix of itself
 
 linkify-it-py 2.2.1 bounds each match at 10,000 characters past the scheme, and
