@@ -315,13 +315,6 @@ print(json.dumps({
 
 
 @LINUX_ONLY
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="registry.py:86 reads installed_plugins.json with the locale codec: under an "
-    "ASCII locale a non-ASCII install path makes resolve_pinned return (None, None), "
-    "so installed_version() is '' and the stale-root guard reports UNKNOWN",
-)
 def test_registry_with_a_non_ascii_install_path_resolves_under_an_ascii_locale(tmp_path):
     def run(mode: str) -> dict:
         state = tmp_path / mode
