@@ -862,13 +862,6 @@ def test_named_tracking_parameters_are_stripped() -> None:
     assert canonicalize("https://h.org/p?q=a+b&x=%2F") == "https://h.org/p?q=a+b&x=%2F"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="docs/design.md:150 says `utm_*` is stripped; url_processing.TRACKING_PARAMS is a "
-    "fixed list, so GA4's utm_source_platform/utm_creative_format/utm_marketing_tactic survive "
-    "and split one source into several items",
-)
 def test_every_utm_parameter_is_stripped() -> None:
     assert canonicalize("https://h.org/p?id=7&utm_source=n") == "https://h.org/p?id=7"  # control
     for field in ("utm_source_platform", "utm_creative_format", "utm_marketing_tactic"):
@@ -884,12 +877,6 @@ def test_amp_is_decoded_so_rendered_and_plain_links_dedupe() -> None:
     assert extract_urls("see https://h.org/p?a=1&b=2 now") == ["https://h.org/p?a=1&b=2"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="docs/design.md:188 says only &amp; is decoded because &sol;/&num; would store a "
-    "different resource; extract_urls (markdown-it) decodes both, storing /a/b and /a#b",
-)
 def test_only_amp_is_decoded() -> None:
     # Positive control: the one entity the doc says is decoded, is.
     assert extract_urls("see https://h.org/p?a=1&amp;b=2 now") == ["https://h.org/p?a=1&b=2"]

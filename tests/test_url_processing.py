@@ -576,3 +576,48 @@ def test_a_bare_url_at_or_past_linkifys_cap_is_refused_not_cut_to_a_prefix():
     long_url = _bare(100_000)
     assert extract_urls(f"See [the page]({long_url}) here.") == [long_url]
     assert extract_urls(f"See <{long_url}> here.") == [long_url]
+
+
+# --- markdown-it's rewrites are not the text a URL was written in ---
+
+
+def test_an_anchor_href_keeps_a_delimiter_reference_as_a_link_destination_does():
+    """One decoding rule for every place a URL is read from. The anchor path
+    decoded the whole entity table while a link destination kept "&sol;", so
+    one source written both ways was two rows, one of them a different path."""
+    written = "https://fixturehost.org/a&sol;b"
+    assert extract_urls(f'<a href="{written}">x</a>') == [written]
+    assert extract_urls(f"[x]({written})") == [written]
+    # Positive controls: "&amp;" and a reference that is not a delimiter are
+    # still decoded, in the anchor as in the destination.
+    assert extract_urls('<a href="https://fixturehost.org/p?a=1&amp;b=2">x</a>') == [
+        "https://fixturehost.org/p?a=1&b=2"
+    ]
+    for written in (
+        '<a href="https://fixturehost.org/&#x41;b">x</a>',
+        "[x](https://fixturehost.org/&#x41;b)",
+    ):
+        assert extract_urls(written) == ["https://fixturehost.org/Ab"], written
+
+
+def test_emphasis_inside_a_bare_url_is_url_data_and_around_it_is_markdown():
+    """`*b*` inside a path is a pair of asterisks the parse read as emphasis;
+    it cut the URL to its parent directory, a real address nobody cited."""
+    inner = "https://fixturehost.org/a/*b*/c"
+    assert extract_urls(f"see {inner} now") == [inner]
+    # Positive controls: emphasis the URL would END on is markdown's.
+    url = "https://fixturehost.org/x"
+    for written in (f"**{url}**", f"*{url}*", f"_{url}_", f"**see {url}.**", f"__{url}__,"):
+        assert extract_urls(f"Read {written} first.") == [url], written
+
+
+def test_a_deep_blockquote_does_not_drop_the_citations_after_it():
+    """The same nesting bound as a list, reached by `>` alone."""
+    before, deep, after = (
+        "https://fixturehost.org/before",
+        "https://fixturehost.org/deep",
+        "https://fixturehost.org/after",
+    )
+    for depth in (5, 30):
+        message = f"First {before}.\n\n{'> ' * depth}see {deep}\n\nFinally {after} too.\n"
+        assert extract_urls(message) == [before, deep, after], depth

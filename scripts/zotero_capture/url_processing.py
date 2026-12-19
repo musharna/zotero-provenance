@@ -11,7 +11,10 @@ from bs4 import BeautifulSoup
 from linkify_it import LinkifyIt
 from linkify_it import main as _linkify_main
 from markdown_it import MarkdownIt
-from markdown_it.common.utils import replaceEntityPattern
+from markdown_it import helpers as _md_helpers
+from markdown_it.common.utils import UNESCAPE_ALL_RE, replaceEntityPattern
+from markdown_it.rules_inline import entity as _md_entity
+from types import SimpleNamespace
 from urllib.parse import SplitResult, unquote, unquote_plus, urlsplit, urlunsplit
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
@@ -121,7 +124,80 @@ _QUOTE_PAIRS = {
 # parent directory that CAN resolve and reads as a citation nobody made.
 _TEMPLATE_RE = re.compile(r"[{}]")
 
-_MD = MarkdownIt("commonmark")
+# maxNesting is markdown-it's recursion bound, and at it the block parser does
+# not stop descending, it skips the REST OF THE MESSAGE. The commonmark preset's
+# 20 counts two levels per list depth, so a 10-deep outline lost every citation
+# after it. 100 is markdown-it's own default preset; measured on this parser, a
+# level costs at most three Python frames (a nested link label), so the bound
+# stays far inside the interpreter's recursion limit.
+_MD = MarkdownIt("commonmark", {"maxNesting": 100})
+
+# A URL's own delimiters, as RFC 3986 reserves them. A character reference that
+# spells one of these is kept as written, everywhere a URL is read from: the
+# entity table holds "&sol;" for "/" and "&num;" for "#", so decoding them
+# stores a different resource than the one cited. "&amp;" alone is decoded:
+# it is the one reference a URL picks up merely by being written into HTML,
+# and folding it back cannot move a path segment or invent a query. Every
+# other reference is decoded as markdown-it decodes it, so "&quot;" still ends
+# the URL it closes.
+_URL_DELIMITERS = frozenset(":/?#[]@!$&'()*+,;=")
+
+# A character reference WITH its ";", the only form markdown-it decodes.
+_REFERENCE_RE = re.compile(r"&([A-Za-z#][A-Za-z0-9]{1,31});")
+
+
+def _is_kept_reference(reference: str, name: str) -> bool:
+    """Whether a reference stays as written, by the rule above."""
+    if reference == "&amp;":
+        return False
+    return replaceEntityPattern(reference, name) in _URL_DELIMITERS
+
+
+def _entity_rule(state, silent: bool) -> bool:
+    """markdown-it's inline `entity` rule, except that a kept reference is text."""
+    match = _REFERENCE_RE.match(state.src, state.pos, state.posMax)
+    if match is not None and _is_kept_reference(match.group(0), match.group(1)):
+        if not silent:
+            state.pending += match.group(0)
+        state.pos = match.end()
+        return True
+    return _md_entity(state, silent)
+
+
+def _parse_link_destination(string: str, pos: int, maximum: int):
+    """markdown-it's own destination parse, decoded by the reference rule above.
+
+    The extent is markdown-it's, untouched. Only the decoding of what it
+    delimits is redone, from the text as written: markdown-it's `unescapeAll`
+    decodes the whole entity table.
+    """
+    result = _md_helpers.parseLinkDestination(string, pos, maximum)
+    if result.ok:
+        written = string[pos : result.pos]
+        if written.startswith("<"):
+            written = written[1:-1]
+        result.str = UNESCAPE_ALL_RE.sub(_unescape_one, written)
+    return result
+
+
+def _unescape_one(match: re.Match) -> str:
+    if match.group(1):
+        return match.group(1)
+    if _is_kept_reference(match.group(0), match.group(2)):
+        return match.group(0)
+    return replaceEntityPattern(match.group(0), match.group(2))
+
+
+_MD.inline.ruler.at("entity", _entity_rule)
+_MD.helpers = SimpleNamespace(
+    parseLinkDestination=_parse_link_destination,
+    parseLinkLabel=_md_helpers.parseLinkLabel,
+    parseLinkTitle=_md_helpers.parseLinkTitle,
+)
+
+# Inline tokens whose markup is emphasis. The parse decides emphasis without
+# knowing a URL is there, so "…/email/__init__.py" read as "…/email/" + strong.
+_EMPHASIS = frozenset({"em_open", "em_close", "strong_open", "strong_close"})
 
 # Inline tokens that are showing a literal rather than citing a source. Block
 # tokens need no list: only "inline" tokens are walked, and a fence, an indented
@@ -153,16 +229,13 @@ NO_CAPTURE_MARKER = "<!-- zotero-provenance: generated report, not citations -->
 # here unconditionally would pre-empt that and corrupt a legitimate URL.
 TRAILING_PUNCT = ".,;:]}>"
 
+# `utm_*` is a family, not a list: GA4 added utm_source_platform,
+# utm_creative_format and utm_marketing_tactic, and an enumeration kept each new
+# one, splitting one source into an item per campaign.
+TRACKING_PREFIXES = ("utm_",)
+
 TRACKING_PARAMS = frozenset(
     {
-        "utm_source",
-        "utm_medium",
-        "utm_campaign",
-        "utm_term",
-        "utm_content",
-        "utm_id",
-        "utm_name",
-        "utm_reader",
         "fbclid",
         "gclid",
         "mc_cid",
@@ -253,7 +326,9 @@ PRIVATE_RANGES = [
 def canonicalize(raw: str) -> str:
     """Apply spec D7: lowercase host, strip fragment, strip trailing slash, drop tracking params.
 
-    Byte-preserving except for the four things it is asked to change. It used to
+    Userinfo is dropped too: it is a credential, not part of what was cited.
+
+    Byte-preserving except for the five things it is asked to change. It used to
     undo one layer of "&amp;" escaping here as well, so that a URL lifted out of
     rendered markup deduped against the same source written plainly. That belongs
     to the parser, not here: a literal "&amp;" is legal URL data, and nothing at
@@ -277,11 +352,14 @@ def canonicalize(raw: str) -> str:
     # address back produces a netloc whose colons read as a port separator.
     if ":" in netloc:
         netloc = f"[{netloc}]"
-    if parts.port:
+    # `is not None`, not truthiness: port 0 parses, so ":0" was cited, and
+    # dropping it named the default port -- a different, fetchable address.
+    if parts.port is not None:
         netloc = f"{netloc}:{parts.port}"
-    if parts.username:
-        userinfo = parts.username + (f":{parts.password}" if parts.password else "")
-        netloc = f"{userinfo}@{netloc}"
+    # Userinfo is not rebuilt. It names who asked, not what was cited, and in
+    # practice it is a credential: `git remote -v` prints
+    # "https://x-access-token:<token>@github.com/...". Kept, it became the
+    # synced library's `url` field and the local index key.
     path = parts.path or ""
     if path.endswith("/") and len(path) > 1:
         path = path.rstrip("/")
@@ -302,12 +380,13 @@ def _drop_tracking_params(query: str) -> str:
     """
     if not query:
         return ""
-    kept = [
-        field
-        for field in query.split("&")
-        if unquote_plus(field.split("=", 1)[0]).lower() not in TRACKING_PARAMS
-    ]
+    kept = [field for field in query.split("&") if not _is_tracking_field(field)]
     return "&".join(kept)
+
+
+def _is_tracking_field(field: str) -> bool:
+    name = unquote_plus(field.split("=", 1)[0]).lower()
+    return name in TRACKING_PARAMS or name.startswith(TRACKING_PREFIXES)
 
 
 def extract_urls(text: str) -> list[str]:
@@ -352,7 +431,40 @@ def extract_urls(text: str) -> list[str]:
         if token.type != "inline":
             continue
         in_link = 0
+        # Running prose is read as ONE text, emphasis markup included, and the
+        # markup's offsets travel with it: the parse may split a URL's own
+        # "__" into emphasis, but only it can say which "**" after a URL is
+        # markdown. Anything that is not prose ends the run.
+        prose: list[str] = []
+        markup: set[int] = set()
+        width = 0
+
+        def flush() -> None:
+            nonlocal width
+            for url in _prose_urls("".join(prose), frozenset(markup)):
+                emit(url)
+            prose.clear()
+            markup.clear()
+            width = 0
+
         for child in token.children or []:
+            if child.type == "text" and not in_link:
+                # Inside a link the label is decoration — `[displayed](cited)`
+                # cites only the destination, which link_open already emitted.
+                piece = strip_ansi(child.content)
+                prose.append(piece)
+                width += len(piece)
+                continue
+            if child.type in _EMPHASIS and not in_link:
+                prose.append(child.markup)
+                markup.update(range(width, width + len(child.markup)))
+                width += len(child.markup)
+                continue
+            if child.type in ("softbreak", "hardbreak") and not in_link:
+                prose.append("\n")
+                width += 1
+                continue
+            flush()
             if child.type == "link_open":
                 in_link += 1
                 href = child.attrGet("href") or ""
@@ -377,31 +489,29 @@ def extract_urls(text: str) -> list[str]:
                             emit(href)
             elif child.type in _UNCITED_INLINE:
                 continue
-            elif child.type == "text" and not in_link:
-                # Inside a link the label is decoration — `[displayed](cited)`
-                # cites only the destination, which link_open already emitted.
-                for url in bare_urls(child.content):
-                    emit(url)
+        flush()
     return seen
 
 
-# A character reference WITH its ";", the only form markdown-it decodes in a
-# link destination.
-_REFERENCE_RE = re.compile(r"&([A-Za-z#][A-Za-z0-9]{1,31});")
-
-
 def _decode_references(value: str) -> str:
-    """An anchor's href with its character references decoded, as markdown-it would.
+    """An anchor's href with its character references decoded, as a link destination is.
 
     Kept literal, "&amp;" names a query field "amp;b" that nobody cited, and the
     same source written as an anchor and as a markdown link becomes two rows. So
-    the value is decoded -- but by the rule markdown-it applies to a link
-    destination, which needs the ";". `html.unescape` was used first and also
-    decodes a legacy reference without one, so "&region=us" became "®ion=us":
-    a corruption of exactly the field it was decoding. The same rule is what
-    `claims` mirrors when it looks for a URL as written.
+    the value is decoded -- but by the rule a link destination is decoded by
+    (`_parse_link_destination`), which needs the ";" and keeps a reference that
+    spells a URL delimiter. `html.unescape` was used first and also decodes a
+    legacy reference without one, so "&region=us" became "®ion=us": a
+    corruption of exactly the field it was decoding.
     """
-    return _REFERENCE_RE.sub(lambda m: replaceEntityPattern(m.group(0), m.group(1)), value)
+    return _REFERENCE_RE.sub(
+        lambda m: (
+            m.group(0)
+            if _is_kept_reference(m.group(0), m.group(1))
+            else replaceEntityPattern(m.group(0), m.group(1))
+        ),
+        value,
+    )
 
 
 def _ipv6_stand_in(length: int) -> str:
@@ -443,9 +553,24 @@ def bare_urls(text: str) -> list[str]:
     a paired closing quote is dropped, sentence punctuation is trimmed, and the
     result must pass the URI grammar or it is discarded rather than stored.
     """
-    text = strip_ansi(text)
+    return _prose_urls(strip_ansi(text), frozenset())
+
+
+def _prose_urls(text: str, markup: frozenset[int]) -> list[str]:
+    """`bare_urls` over text whose offsets in `markup` are emphasis delimiters.
+
+    A delimiter inside a URL is URL data the parse misread ("__init__"); one
+    the URL would END on is markdown's ("**https://…**"), and is trimmed with
+    the sentence punctuation around it.
+
+    To linkify every delimiter reads as "*": "_" is a word character to it, so
+    "_https://…_" (italic) matched nothing at all. Same length, and the URL is
+    sliced from `text`, so what is stored is what was written.
+    """
     found: list[str] = []
     scan = _linkify_view(text)
+    if markup:
+        scan = "".join("*" if i in markup else ch for i, ch in enumerate(scan))
 
     for match in _LINKIFY.match(scan) or []:
         raw = scan[match.index : match.last_index]
@@ -479,6 +604,8 @@ def bare_urls(text: str) -> list[str]:
             continue
         raw = _strip_paired_closer(scan, match.index, raw)
         raw = _trim_prose_url(strip_illegal_tail(raw))
+        while raw and match.index + len(raw) - 1 in markup:
+            raw = _trim_prose_url(strip_illegal_tail(raw[:-1]))
         # Each step above only shortened `raw` from the end, so the address is
         # the original text over the same span.
         url = text[match.index : match.index + len(raw)]

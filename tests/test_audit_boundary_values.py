@@ -545,12 +545,6 @@ def test_a_sub_hour_window_is_not_reported_as_zero_hours():
 # --- url_processing: ports, trailing dots, DOI digit counts -------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="canonicalize tests `if parts.port:`, so port 0 is falsy and dropped: "
-    "https://site.org:0/page is stored as https://site.org/page, a different address",
-)
 def test_canonicalize_keeps_port_zero():
     """extract_urls and is_storable_url accept ":0" (it parses, 0-65535), so a
     cited ":0" URL reaches canonicalize -- which rewrites it to the default port,
