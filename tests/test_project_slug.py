@@ -72,3 +72,29 @@ def test_a_path_the_filesystem_cannot_hold_is_not_a_crash(tmp_path):
     (tmp_path / "repo" / ".git").mkdir(parents=True)
     (tmp_path / "repo" / "sub").mkdir()
     assert derive_slug(tmp_path / "repo" / "sub", env=HOME_ENV) == "repo"
+
+
+def test_a_tilde_root_without_a_home_in_the_mapping_is_not_the_process_home(tmp_path, monkeypatch):
+    """The mapping is the whole environment: with no HOME in it, `~/code` in
+    ZOTERO_CAPTURE_PROJECT_ROOTS does not borrow the process HOME."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    cwd = tmp_path / "code" / "proj" / "deep"
+    cwd.mkdir(parents=True)
+    # Positive control: the same root spelled absolutely gives the project.
+    assert derive_slug(cwd, env={"ZOTERO_CAPTURE_PROJECT_ROOTS": str(tmp_path / "code")}) == "proj"
+
+    assert derive_slug(cwd, env={"ZOTERO_CAPTURE_PROJECT_ROOTS": "~/code"}) == "deep"
+
+
+def test_a_relative_dot_dot_cwd_is_named_after_the_repo_it_resolves_into(tmp_path, monkeypatch):
+    """A relative cwd is probed from the process cwd; it is named from there too,
+    not after its own ".." component."""
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "sub").mkdir()
+    (repo / "x").mkdir()
+    monkeypatch.chdir(repo / "sub")
+    # Positive control: the same directory spelled absolutely is the repo.
+    assert derive_slug(repo / "x", env=HOME_ENV) == "repo"
+
+    assert derive_slug("../x", env=HOME_ENV) == "repo"
