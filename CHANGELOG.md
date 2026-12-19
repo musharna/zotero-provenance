@@ -99,6 +99,25 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### The operations journal hid some interrupted runs, and the health check read all of it
+
+All three reproduced on master before anything was changed.
+
+- **A journal object used for a second run gave both runs one `op_id`.** The
+  first run's end record then closed the second too, so a second run killed
+  part-way read as finished and the health check never reported it. Each entry
+  now mints its own `op_id`. Journals already on disk that reuse an id are read
+  the same way: a new start record begins a new run.
+- **`step()` and `outcome()` worked on a journal that was never entered.** A
+  `prune` or `repair` handed one wrote steps with no start record, so if the pass
+  was killed nothing reported it. Both now raise `RuntimeError` outside a run,
+  before anything is trashed or rewritten. Entering a journal that is already
+  open raises too.
+- **The health check read the whole journal into memory.** The journal is never
+  rotated, so the memory needed grew with every run ever made: 54 MB for a 5 MB
+  journal. It is now read one line at a time, and only the runs still open are
+  kept.
+
 ### A bare URL over 10,000 characters was filed as a prefix of itself
 
 linkify-it-py 2.2.1 bounds each match at 10,000 characters past the scheme, and

@@ -25,6 +25,7 @@ back out of the health check.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -405,3 +406,62 @@ def test_a_run_whose_exception_cannot_be_printed_still_ends(tmp_path: Path) -> N
     end = [e for e in read_events(db) if e["event"] == "end"][0]
     assert end["failed"].startswith("_Unprintable"), end
     assert end["steps"] == 1
+
+
+def test_a_journal_entered_while_open_is_refused_and_the_open_run_still_ends(
+    tmp_path: Path,
+) -> None:
+    """A nested entry would start a second run inside the first; its exit then
+    closed a run that was still going. Refused, and the outer run is untouched."""
+    db = tmp_path / "index.db"
+    with OperationJournal(db, "prune") as journal:
+        first = journal.op_id
+        journal.step(target="K1", action="trash")
+        with pytest.raises(RuntimeError, match="already open"):
+            journal.__enter__()
+        # Positive control: the open run goes on journalling under its own id.
+        journal.outcome(journal.step(target="K2", action="trash"), "done")
+        assert journal.op_id == first
+
+    events = read_events(db)
+    assert [e["event"] for e in events] == ["start", "step", "step", "outcome", "end"]
+    assert {e["op_id"] for e in events} == {first}
+    assert unfinished_operations(db) == []
+
+
+def test_an_outcome_outside_a_run_is_refused(tmp_path: Path) -> None:
+    """step() and outcome() both write into a run; outside one, neither has a
+    start record to belong to, so neither is written."""
+    db = tmp_path / "index.db"
+    journal = OperationJournal(db, "repair")
+    with journal:
+        seq = journal.step(target="K1", action="rewrite")
+        journal.outcome(seq, "done")  # positive control: inside the run
+    with pytest.raises(RuntimeError, match=r"outcome\(\) outside a run"):
+        journal.outcome(seq, "done")
+    assert [e["event"] for e in read_events(db)] == ["start", "step", "outcome", "end"]
+
+
+def test_a_journal_that_reused_an_op_id_still_reports_the_interrupted_later_run(
+    tmp_path: Path,
+) -> None:
+    """Journals written before op_id was minted per run reuse one id across the
+    runs of one object. The first run's end record must not close the second."""
+    db = tmp_path / "index.db"
+    lines = [
+        {"event": "start", "op_id": "a" * 32, "command": "prune", "ts": "t1", "args": ""},
+        {"event": "step", "op_id": "a" * 32, "command": "prune", "seq": 1, "target": "K1"},
+        {"event": "end", "op_id": "a" * 32, "command": "prune", "steps": 1, "failed": None},
+        {"event": "start", "op_id": "b" * 32, "command": "repair", "ts": "t2", "args": ""},
+        {"event": "start", "op_id": "a" * 32, "command": "prune", "ts": "t3", "args": ""},
+        {"event": "step", "op_id": "a" * 32, "command": "prune", "seq": 1, "target": "K2"},
+    ]
+    journal_path(db).write_text("".join(json.dumps(r) + "\n" for r in lines), encoding="utf-8")
+
+    unfinished = unfinished_operations(db)
+    # The later run is the newest, ahead of the repair it started after, and
+    # counts only its own step.
+    assert [(o["op_id"], o["started"], o["steps"], o["last_target"]) for o in unfinished] == [
+        ("a" * 32, "t3", 1, "K2"),
+        ("b" * 32, "t2", 0, None),
+    ]
