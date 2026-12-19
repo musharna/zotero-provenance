@@ -99,6 +99,18 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### `/source-delta` bucketed items by sightings outside its own window
+
+`--since` chose which items the report listed and which runs its header
+counted, but each item's bucket and details still read every `seen:` tag. In a
+30-day report, an item first seen today was called Persisting because of a
+2020 sighting, and its details quoted that sighting. Bucketing and the per-item
+history now count only sightings inside the window, as the header already did.
+A `--since` that reaches back past year 1 (`999999999d`, or 5,000 digits) and a
+`--run-started` that is not an ISO date each printed a traceback. They now get a
+one-line usage error naming the flag (exit 1, and argparse's exit 2,
+respectively).
+
 ### A bare URL over 10,000 characters was filed as a prefix of itself
 
 linkify-it-py 2.2.1 bounds each match at 10,000 characters past the scheme, and
