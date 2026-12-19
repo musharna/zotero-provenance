@@ -99,6 +99,16 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### The health warning named only the kinds of the first five open incidents
+
+The SessionStart warning states the total of open integrity incidents, lists
+the oldest five by id, and names their kinds in brackets. The kinds were taken
+from those five rows only, so five old `stale` incidents and one newer
+`unverified` one read as "6 open integrity incident(s) [stale]": the kind most
+in need of a look went unnamed. The kinds now come from every open incident
+(`health_ledger.open_kinds`, one `SELECT DISTINCT`), the same set the count
+describes; the five ids shown are unchanged.
+
 ### A bare URL over 10,000 characters was filed as a prefix of itself
 
 linkify-it-py 2.2.1 bounds each match at 10,000 characters past the scheme, and
