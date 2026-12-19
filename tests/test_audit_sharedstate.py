@@ -296,14 +296,6 @@ def test_state_dir_tilde_uses_the_home_of_the_mapping(tmp_path: Path, monkeypatc
         assert got == want, f"{var}='~/st' resolved under the process HOME: {got}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason=(
-        "project_slug.derive_slug expands '~' in ZOTERO_CAPTURE_PROJECT_ROOTS with "
-        "the process HOME, not the HOME in the env mapping it was handed"
-    ),
-)
 def test_project_roots_tilde_uses_the_home_of_the_mapping(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "process-home"))
     sandbox = tmp_path / "sandbox"
@@ -315,8 +307,7 @@ def test_project_roots_tilde_uses_the_home_of_the_mapping(tmp_path: Path, monkey
     assert derive_slug(cwd, env=env_abs) == "proj"
 
     env_tilde = {"HOME": str(sandbox), "ZOTERO_CAPTURE_PROJECT_ROOTS": "~/code"}
-    with known_defect():
-        assert derive_slug(cwd, env=env_tilde) == "proj"
+    assert derive_slug(cwd, env=env_tilde) == "proj"
 
 
 # --- per-call memo in ZoteroClient.add_tags -----------------------------------

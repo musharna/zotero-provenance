@@ -99,6 +99,20 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### The project slug could be `..`, or ignore the HOME it was handed
+
+Both reproduced on 0.66.0 before anything was changed.
+
+- **A cwd spelled with `..` was tagged `project:..`.** The git-root probe asks
+  the filesystem, which resolves `repo/sub/..` to `repo`, but the root's name
+  was read from the path as written. The cwd is now made absolute and
+  normalised first, so `--cwd repo/sub/../x` (or a relative `../x`) is tagged
+  after the repository it lies in.
+- **`~` in `ZOTERO_CAPTURE_PROJECT_ROOTS` meant the process HOME.**
+  `derive_slug(env=...)` took HOME from the mapping for the HOME root but
+  expanded `~/code` with the process HOME. `~` now expands with the mapping's
+  HOME; with no HOME in the mapping it is left unexpanded.
+
 ### A bare URL over 10,000 characters was filed as a prefix of itself
 
 linkify-it-py 2.2.1 bounds each match at 10,000 characters past the scheme, and
