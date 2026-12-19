@@ -35,7 +35,7 @@ import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from zotero_capture.config import load_config  # noqa: E402
+from zotero_capture.config import ConfigError, load_config  # noqa: E402
 from zotero_capture.github_visibility import (  # noqa: E402
     UNKNOWN,
     VISIBLE,
@@ -133,7 +133,11 @@ def main(argv: list[str] | None = None, *, clock=None) -> int:
     )
     args = p.parse_args(argv)
 
-    cfg = load_config()
+    try:
+        cfg = load_config()
+    except ConfigError as e:
+        print(f"{p.prog}: {e}", file=sys.stderr)
+        return 1
     db = Path(args.db_path) if args.db_path else cfg.db_path
     init_db(db)
 

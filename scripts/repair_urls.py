@@ -20,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from zotero_capture.cli import build_client  # noqa: E402
-from zotero_capture.config import load_config  # noqa: E402
+from zotero_capture.config import ConfigError, load_config  # noqa: E402
 from zotero_capture.repair import apply_repair, plan_repair  # noqa: E402
 from zotero_capture.sqlite_cache import (  # noqa: E402
     IndexIdentityMismatch,
@@ -74,7 +74,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.limit is not None and args.limit < 0:
         p.error("--limit must not be negative")
 
-    config = load_config()
+    try:
+        config = load_config()
+    except ConfigError as e:
+        print(f"{p.prog}: {e}", file=sys.stderr)
+        return 1
     db_path = Path(args.db_path) if args.db_path else config.db_path
     # Bring the schema up to date first. This tool can run against an index
     # written by an older release, and the repair reads columns that arrived by
