@@ -747,6 +747,58 @@ def test_the_chunker_hashes_each_byte_at_most_once_however_it_arrives(monkeypatc
     assert lookups_whole <= len(body)
 
 
+class _TracedDigest(str):
+    """A unit digest whose hash and comparisons run Python code.
+
+    Work a C builtin does on digests -- a dict probe, `in` or `.index` on a
+    list, a sort -- otherwise executes no line a tracer can see. Through this
+    type every such step does, so the count below covers whatever mechanism
+    `stable_digest` uses, not one library's internals.
+    """
+
+    __slots__ = ()
+
+    def __hash__(self) -> int:
+        return str.__hash__(self)
+
+    def __eq__(self, other: object) -> bool:
+        return str.__eq__(self, other)
+
+    def __lt__(self, other: str) -> bool:
+        return str.__lt__(self, other)
+
+
+def _line_events(fn):
+    """(Python line events executed anywhere while running fn, fn's result).
+
+    Counted in every module, not in one: a probe scoped to difflib read 0 for
+    any `stable_digest` that stopped calling difflib, quadratic or not.
+    """
+    count = 0
+
+    def local(frame, event, arg):
+        nonlocal count
+        if event == "line":
+            count += 1
+        return local
+
+    def tracer(frame, event, arg):
+        return local
+
+    previous = sys.gettrace()
+    sys.settrace(tracer)
+    try:
+        result = fn()
+    finally:
+        sys.settrace(previous)
+    return count, result
+
+
+def _inner_loop_steps(fn) -> int:
+    """Python lines executed while running fn -- a count, not a clock."""
+    return _line_events(fn)[0]
+
+
 def _read_of(body: bytes) -> snap.PageRead:
     digester = snap._ChunkDigester()
     digester.update(body)
@@ -755,37 +807,23 @@ def _read_of(body: bytes) -> snap.PageRead:
         final_url="https://fixturehost.org/p",
         covers_bytes=len(body),
         complete=True,
-        units=digester.finish(),
+        units=tuple(snap.UnitRead(_TracedDigest(u.digest), u.nbytes) for u in digester.finish()),
     )
-
-
-def _inner_loop_steps(fn) -> int:
-    """Count difflib's innermost operation: `find_longest_match` calls the bound
-    `j2len.get` once per (i, j) candidate pair. Counted through the profiler's
-    c_call events -- a count, not a clock."""
-    steps = [0]
-
-    def profiler(_frame, event, arg):
-        if event == "c_call" and getattr(arg, "__name__", "") == "get":
-            steps[0] += 1
-
-    previous = sys.getprofile()
-    sys.setprofile(profiler)
-    try:
-        fn()
-    finally:
-        sys.setprofile(previous)
-    return steps[0]
 
 
 def test_aligning_two_reads_costs_work_linear_in_their_chunks():
     """snapshot.py:301-303. verify() calls `stable_digest` whenever two reads of
     a page differ (a nonce is enough). With `autojunk=False`, a chunk that
     recurs R times makes `find_longest_match` walk all R positions for each of
-    R occurrences: 402 chunks of a repeated table row cost 159,606 steps where
-    316 distinct chunks cost 632. Up to MAX_UNIT_DIGESTS (200,000) chunks are
-    allowed, so a multi-megabyte page of repeated rows stalls verify for
-    minutes to hours on one row."""
+    R occurrences: 402 chunks of a repeated table row cost 804,599 line events
+    where 316 distinct chunks cost 8,166. Up to MAX_UNIT_DIGESTS (200,000)
+    chunks are allowed, so a multi-megabyte page of repeated rows stalls verify
+    for minutes to hours on one row.
+
+    Work is every Python line run, digests included (`_TracedDigest`), so the
+    bound holds whatever does the matching. Reads that agree on nothing are the
+    third shape: a scan of the other read's list per unit is linear on the two
+    above, where each match sits at its front, and quadratic only here."""
     row = b"<tr><td>same row of a big table, identical in every repetition</td></tr>\n"
     repeated = row * 400
     rng = random.Random(7)
@@ -796,13 +834,18 @@ def test_aligning_two_reads_costs_work_linear_in_their_chunks():
     n_distinct = len(a.units)
     # Positive control: on distinct chunks the alignment is linear and it agrees.
     assert snap.stable_digest(a, b) is not None
-    assert distinct_steps <= 4 * n_distinct
+    assert distinct_steps <= 50 * n_distinct  # about 18 per chunk, measured
+
+    other = bytes(rng.getrandbits(8) for _ in range(len(repeated)))
+    a, b = _read_of(distinct), _read_of(other)
+    assert snap.stable_digest(a, b) is None  # nothing agreed, and it says so
+    assert _inner_loop_steps(lambda: snap.stable_digest(a, b)) <= 50 * len(a.units)
 
     a, b = _read_of(repeated + b"nonce=1"), _read_of(repeated + b"nonce=2")
     assert len(a.units) > 300 and snap.stable_digest(a, b) is not None
     steps = _inner_loop_steps(lambda: snap.stable_digest(a, b))
     with known_defect():
-        assert steps <= 4 * len(a.units)
+        assert steps <= 50 * len(a.units)
 
 
 def _hashed_row(db: Path, url: str, digest: str) -> None:
