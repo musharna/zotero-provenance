@@ -381,11 +381,6 @@ def test_drain_report_golden_applied(tmp_path):
     assert retry_queue_depth(db) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="drain dry run says abandoned entries 'are no longer queued' but removes nothing",
-)
 def test_drain_dry_run_does_not_claim_entries_were_removed(tmp_path):
     """drain.py:142-147 prints the post-removal sentence whenever `abandoned` is
     non-zero, and the dry run (drain.py:74-78) counts into `abandoned` without

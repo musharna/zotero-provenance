@@ -99,6 +99,20 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### `drain_queue.py`: a cut-short pass lost its failure counts, and a dry run said it removed entries
+
+Both reproduced on master by the strict xfails that pinned them.
+
+- **Ctrl-C lost the attempts already spent.** The drain counted a failed
+  replay's attempt only after the whole pass, so an interrupt on a later entry
+  discarded the count for every entry that had already failed, and a drain that
+  was always cut short never brought anything to `RETRY_MAX_ATTEMPTS`. Each
+  failed attempt is now counted as soon as its replay is judged.
+- **`--dry-run` said abandoned entries "are no longer queued".** A dry run
+  removes nothing, but the report printed the post-removal sentence whenever an
+  entry was due to be abandoned. A dry run now says which entries a real drain
+  would remove, and that nothing was removed.
+
 ### A bare URL over 10,000 characters was filed as a prefix of itself
 
 linkify-it-py 2.2.1 bounds each match at 10,000 characters past the scheme, and

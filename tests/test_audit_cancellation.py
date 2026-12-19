@@ -540,15 +540,6 @@ def test_an_interrupted_drain_leaves_the_rest_of_the_queue_as_it_was(tmp_path: P
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason=(
-        "drain.py:127: failed attempts are counted only after the loop, so an "
-        "interrupt later in the same pass discards the count for every entry that "
-        "already failed, and a drain that is always cut short never abandons them"
-    ),
-)
 def test_an_interrupted_drain_still_counts_the_failures_before_it(tmp_path: Path) -> None:
     """RETRY_MAX_ATTEMPTS bounds the queue only if every failed replay is
     counted. A pass cut short after one entry failed must still count it."""
