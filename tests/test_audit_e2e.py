@@ -783,8 +783,9 @@ def test_drain_dry_run_lists_without_writing(env, zotero, monkeypatch, capsys):
         "would retry   : 1",
         "abandoned     : 1",
         "",
-        f"Abandoned entries are no longer queued. They failed {RETRY_MAX_ATTEMPTS} "
-        "times; the last error for each is in the log.",
+        # A dry run removes nothing (asserted below), so it must not say so.
+        f"Entries it would abandon have failed {RETRY_MAX_ATTEMPTS} times; "
+        "a drain without --dry-run removes them. Nothing was removed.",
     ]
     assert zotero.state.requests == []
     assert len(retry_queue_entries(env / "url_index.db")) == 2
