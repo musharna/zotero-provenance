@@ -99,6 +99,36 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### A timed-out Zotero write, or a deadline after the POST, was never retried
+
+Ten capture defects pinned by the audit suites, each reproduced as a strict
+xfail on master before anything was changed.
+
+- **A Zotero timeout lost the sighting.** Only a `ZoteroError` was queued for
+  the drain; a read timeout or reset connection on the same write (httpx lets
+  those through the client) was logged and dropped. It is now queued too, still
+  reported as `unexpected`.
+- **A deadline after the POST returned left an item nothing revisited.**
+  Recording the new key ran outside the handler that queues an issued POST, so
+  a worker deadline landing there left the claim holding a created item with no
+  retry entry. It is now inside that handler.
+- **A failed cleanup swallowed the worker deadline.** When releasing a claim
+  raised (a locked index) during the deadline's unwinding, its error replaced
+  the deadline and the run carried on past it. The cleanup's failure is now
+  logged and the deadline re-raised.
+- **A deferred sighting could be stranded.** A session that found the URL
+  claimed queued its tags after reading the claim; if the holder finished and
+  flushed in between, the tags sat in `pending_tags` for good. The session now
+  re-reads the claim after queueing and, when the item exists, owes the URL to
+  the retry queue; the drain's replay applies the tags. It writes nothing
+  itself, so a URL reported deferred is still one this run did not write.
+- **Timestamps read from the wrong clock.** Retry-queue failure times used the
+  clock at message start (so a failure could predate its own claim), and the
+  index identity's `bound_at` used the wall clock, ignoring a frozen `now`, and
+  was rewritten on every capture. Both now read the capture's clock, and
+  `bound_at` changes only when the binding does.
+- **`today=<datetime>` wrote timestamps as dates.** It is now a `TypeError`.
+
 ### Titles taken from the wrong thing, or not taken at all
 
 All reproduced on master by strict-xfail audit tests before anything changed.
@@ -394,6 +424,19 @@ All five reproduced on master as strict-xfail tests before anything changed.
 - **A relative `XDG_STATE_HOME` was used as-is**, so the dedup index and log
   moved with the hook's working directory. The XDG spec says to ignore it, and
   the default under `HOME` is now used instead.
+
+### A deleted or restored index was opened without its tables until the process exited
+
+`_connect` remembered, per process, which path strings it had already brought
+up to date, and skipped the schema for any string it had seen. A path is not a
+file: an index deleted as `bind_identity`'s refusal says to ("delete this index
+to rebuild it"), an older copy restored over the live one, or a relative path
+after a chdir all kept the remembered string, and every read failed with
+`no such table: url_index` or `no such column: final_url` until the process
+exited. Reproduced on master by the strict xfails in `test_audit_sharedstate.py`
+and `test_audit_persistence.py`. The schema is now ensured on every open; on an
+index that is already current that is one read transaction (about 80 µs
+measured) and takes no write lock.
 
 ### A bare URL over 10,000 characters was filed as a prefix of itself
 

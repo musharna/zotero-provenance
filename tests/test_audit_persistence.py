@@ -38,7 +38,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from conftest import clean_env, known_defect, KnownDefect, PLUGIN_ROOT
+from conftest import clean_env, known_defect, PLUGIN_ROOT
 from zotero_capture import sqlite_cache
 from zotero_capture.capture import capture_message
 from zotero_capture.health import evaluate
@@ -189,17 +189,12 @@ def test_a_file_that_is_not_an_index_is_refused_and_left_byte_for_byte(
         insert_url(foreign, URL_A, "KEY1AAAA", SEEN)
 
     assert foreign.read_bytes() == payload
-    assert str(foreign) not in sqlite_cache._SCHEMA_READY, (
-        "a failed open must not be remembered as schema-ready"
-    )
+    # A failed open must not be remembered as schema-ready: once the foreign
+    # file is moved aside, the same path opens as a working index.
+    foreign.rename(tmp_path / "moved-aside.log")
+    assert lookup_url(foreign, URL_A) is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="_SCHEMA_READY caches by path for the process, so an index file removed "
-    "and recreated in-process is opened with no tables: 'no such table: url_index'",
-)
 def test_an_index_recreated_inside_one_process_is_opened_with_its_schema(
     tmp_path: Path,
 ) -> None:

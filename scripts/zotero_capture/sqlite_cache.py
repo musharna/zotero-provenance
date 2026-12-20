@@ -218,12 +218,6 @@ class URLCacheRow(TypedDict):
     claimed_at: str
 
 
-# Which index files this PROCESS has already brought up to date. Per process,
-# not per connection: the schema cannot go stale underneath a running tool, and
-# a hook that opens the index a dozen times pays for it once.
-_SCHEMA_READY: set[str] = set()
-
-
 def _apply_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
     for statement in MIGRATIONS:
@@ -248,6 +242,15 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     Writing that call into the other six scripts would be one rule kept in eight
     places, and the ninth tool would omit it. Ensuring it HERE removes the step
     that can be skipped: there is no way to open this index and see a stale one.
+
+    It runs on EVERY open, because only the file can say whether its schema is
+    current. A per-process set of path strings once stood in for the answer,
+    and a path is not a file: an index deleted ("delete this index to rebuild
+    it"), restored from an older copy, or a relative path after a chdir all kept
+    the remembered string, and were read with no tables or a missing column
+    until the process exited. On an index that is already current this costs
+    one read transaction (the CREATEs find their tables, the ALTERs fail as
+    duplicates before writing) and takes no write lock.
     """
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path, isolation_level=None)
@@ -260,10 +263,7 @@ def _connect(db_path: Path) -> sqlite3.Connection:
         # the write lock instead of raising "database is locked" immediately.
         conn.execute("PRAGMA busy_timeout = 5000")
         conn.create_function(_HOST_IN_SCOPE, 2, _host_in_scope, deterministic=True)
-        key = str(db_path)
-        if key not in _SCHEMA_READY:
-            _apply_schema(conn)
-            _SCHEMA_READY.add(key)
+        _apply_schema(conn)
     except BaseException:
         conn.close()
         raise
@@ -376,6 +376,7 @@ def bind_identity(
     library_type: str,
     library_id: str,
     collection_key: str,
+    now: datetime | None = None,
 ) -> None:
     """Record which library this index is OF, or refuse if it is another's.
 
@@ -400,6 +401,12 @@ def bind_identity(
 
     An EMPTY index rebinds freely. With no rows there is nothing to protect,
     and refusing would make a state dir unusable after a single mistaken run.
+
+    `bound_at` is when the binding was MADE, read from the caller's clock
+    (`now`; the wall clock only when none is given). Re-opening an index with
+    the identity it already holds binds nothing, so it writes nothing: stamping
+    every capture turned the row into a last-opened time that followed the wall
+    clock even under a frozen `now`.
     """
     incoming = {
         "api_origin": api_origin.rstrip("/"),
@@ -408,7 +415,9 @@ def bind_identity(
         "collection_key": collection_key,
     }
     current = read_identity(db_path)
-    if current is not None and current != incoming:
+    if current == incoming:
+        return
+    if current is not None:
         with closing(_connect(db_path)) as conn:
             rows = conn.execute("SELECT COUNT(*) AS n FROM url_index").fetchone()["n"]
         if rows:
@@ -421,7 +430,7 @@ def bind_identity(
                 f"ZOTERO_CAPTURE_STATE_DIR at a separate directory for this "
                 f"target, or delete this index to rebuild it."
             )
-    stamp = datetime.now(timezone.utc).isoformat()
+    stamp = (now or datetime.now(timezone.utc)).isoformat()
     with closing(_connect(db_path)) as conn:
         conn.execute(
             "INSERT INTO index_identity"

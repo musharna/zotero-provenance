@@ -24,7 +24,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from conftest import KnownDefect, known_defect
+from conftest import known_defect
 
 from zotero_capture.capture import STALE_CLAIM_S, capture_message
 from zotero_capture.opjournal import OperationJournal, read_events, unfinished_operations
@@ -433,14 +433,6 @@ def test_queue_pending_tags_given_one_string_does_not_queue_its_characters(tmp_d
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason=(
-        "capture_message(today=<datetime>) is accepted (datetime subclasses date) and "
-        "writes 'seen:<timestamp>' tags, a timestamp accessDate and first_seen"
-    ),
-)
 def test_capture_given_a_datetime_for_today_does_not_write_a_timestamp(tmp_db: Path) -> None:
     fake = FakeZotero()
     with fake.client() as z:
@@ -465,8 +457,7 @@ def test_capture_given_a_datetime_for_today_does_not_write_a_timestamp(tmp_db: P
     access = {obj["accessDate"] for obj in fake.posted}
     rows = {u: lookup_url(tmp_db, u) for u in (URL, URL_B)}
     first_seen = {r["first_seen"] for r in rows.values() if r is not None}
-    with known_defect():
-        assert seen == {"seen:2026-12-15"}, f"seen tags {sorted(seen)}"
+    assert seen == {"seen:2026-12-15"}, f"seen tags {sorted(seen)}"
     assert access == {"2026-12-15"}, f"accessDate {sorted(access)}"
     assert first_seen == {"2026-12-15"}, f"first_seen {sorted(first_seen)}"
 
