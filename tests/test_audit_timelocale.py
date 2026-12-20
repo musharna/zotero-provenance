@@ -561,13 +561,6 @@ def _posted_urls(z: MagicMock) -> list[str]:
     return [c.kwargs["url_canonical"] for c in z.post_webpage_item.call_args_list]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="capture.py:158 catches only ValueError, so a naive claimed_at (which "
-    "sqlite_cache.reserve_url:479 stores unchanged from a naive `now`) raises TypeError "
-    "and the URL fails as 'unexpected' on every capture, never recovered",
-)
 def test_a_naive_claim_stamp_is_judged_like_an_aware_one(tmp_db):
     init_db(tmp_db)
     aware_url = "https://fixturehost.org/aware"

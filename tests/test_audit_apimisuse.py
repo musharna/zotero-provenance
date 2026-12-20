@@ -471,14 +471,6 @@ def test_capture_given_a_datetime_for_today_does_not_write_a_timestamp(tmp_db: P
     assert first_seen == {"2026-12-15"}, f"first_seen {sorted(first_seen)}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason=(
-        "capture_message(now=<naive datetime>) stores a naive claimed_at; every later "
-        "capture of that URL fails 'unexpected' in _resolve_claim and the claim never settles"
-    ),
-)
 def test_a_claim_taken_with_a_naive_now_can_still_be_settled(tmp_db: Path) -> None:
     fake = FakeZotero()
     later = datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc)

@@ -632,11 +632,6 @@ class _Exists:
         return self.answer
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="a claim stamped in the future has negative age and is held live until then",
-)
 def test_a_claim_dated_a_year_ahead_is_not_held_as_live_for_a_year(tmp_path) -> None:
     """capture.py:158-161. `age = now - claimed_at` is negative for a claim
     stamped by a clock that was ahead, and `age < STALE_CLAIM_S` holds it as
@@ -674,6 +669,53 @@ def test_a_claim_dated_a_year_ahead_is_not_held_as_live_for_a_year(tmp_path) -> 
     )
     with known_defect():
         assert stub.asked == ["ABCD2347"], "a claim a year in the future was trusted as in flight"
+
+
+def test_a_claim_moments_from_now_is_left_alone_whichever_way_it_is_stamped(
+    tmp_path, monkeypatch
+) -> None:
+    """The other edge of the window. A claim taken after a frozen `now` reads
+    slightly ahead, and a naive stamp is UTC by this package's own clock, not
+    by whatever local zone the judging process runs in. Either one questioned
+    is another session's POST in flight released under it."""
+    import time as _time
+
+    db = tmp_path / "idx.db"
+    init_db(db)
+    real_now = datetime.now(timezone.utc)
+
+    # Positive control: past the window on either side, the claim is questioned.
+    for i, offset in enumerate((-capture.STALE_CLAIM_S - 1, capture.STALE_CLAIM_S + 1)):
+        url = f"https://a.test/edge{i}"
+        stamp = real_now + timedelta(seconds=offset)
+        assert reserve_url(db, url, date.today(), pending_key=f"EDGE234{i}", now=stamp)
+        stub = _Exists(False)
+        row = lookup_url(db, url)
+        assert capture._resolve_claim(row, url=url, db_path=db, zotero=stub, now=real_now) is None
+        assert stub.asked == [f"EDGE234{i}"]
+
+    ahead_url = "https://a.test/ahead"
+    ahead = real_now + timedelta(seconds=capture.STALE_CLAIM_S - 1)
+    assert reserve_url(db, ahead_url, date.today(), pending_key="ABCD2348", now=ahead)
+    stub = _Exists(False)
+    row = lookup_url(db, ahead_url)
+    assert capture._resolve_claim(row, url=ahead_url, db_path=db, zotero=stub, now=real_now) == row
+    assert stub.asked == []
+
+    naive_url = "https://a.test/naive"
+    naive = (real_now - timedelta(seconds=60)).replace(tzinfo=None)
+    assert reserve_url(db, naive_url, date.today(), pending_key="ABCD2349", now=naive)
+    row = lookup_url(db, naive_url)
+    try:
+        monkeypatch.setenv("TZ", "Etc/GMT+12")  # UTC-12: a local reading is 12 h off
+        _time.tzset()
+        stub = _Exists(False)
+        verdict = capture._resolve_claim(row, url=naive_url, db_path=db, zotero=stub, now=real_now)
+    finally:
+        monkeypatch.undo()
+        _time.tzset()
+    assert verdict == row
+    assert stub.asked == []
 
 
 # --- small exact conversions --------------------------------------------------

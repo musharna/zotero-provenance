@@ -99,6 +99,20 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### A claim stamped without a timezone, or by a clock running ahead, never settled
+
+`_resolve_claim` subtracted a claim's stored `claimed_at` from the run's clock
+without placing both on one timeline. `reserve_url` stores whatever `now` it is
+handed, so a naive clock left a naive stamp, and every later capture of that URL
+failed `unexpected` ("can't subtract offset-naive and offset-aware datetimes")
+with the claim never released. And the freshness test was one-sided: a stamp a
+year ahead had negative age, so it counted as another session's POST still in
+flight, and every sighting of the URL was deferred until the wall clock caught
+up. Both stamps are now read as UTC instants (a naive one is UTC, which is what
+every writer in this package stamps), and a claim is held as in flight only
+while its stamp is within `STALE_CLAIM_S` of now in EITHER direction; past that
+it is questioned against Zotero like any abandoned claim.
+
 ### The operations journal hid some interrupted runs, and the health check read all of it
 
 All three reproduced on master before anything was changed.
