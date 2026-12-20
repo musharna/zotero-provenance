@@ -38,7 +38,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from conftest import clean_env, known_defect, KnownDefect, PLUGIN_ROOT
+from conftest import clean_env, known_defect, PLUGIN_ROOT
 from zotero_capture import sqlite_cache
 from zotero_capture.capture import capture_message
 from zotero_capture.health import evaluate

@@ -26,7 +26,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from conftest import KnownDefect, known_defect
+from conftest import known_defect
 
 from zotero_capture import cli, registry, staleness
 from zotero_capture import health_cli
