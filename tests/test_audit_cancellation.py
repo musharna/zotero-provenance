@@ -230,10 +230,10 @@ def test_an_interrupt_while_tagging_a_known_item_keeps_the_queued_sighting(
 
 
 @contextmanager
-def _real_deadline(seconds: float) -> Iterator[None]:
-    """Arm the worker's real SIGALRM handler, as `_detach` does, then disarm it."""
+def _real_deadline() -> Iterator[None]:
+    """Install the worker's real SIGALRM handler, as `_detach` does; disarm and
+    restore it on the way out. The timer itself is started by `_slow_fetcher`."""
     previous = signal.signal(signal.SIGALRM, cli._on_deadline)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
         yield
     finally:
@@ -241,9 +241,15 @@ def _real_deadline(seconds: float) -> Iterator[None]:
         signal.signal(signal.SIGALRM, previous)
 
 
-def _slow_fetcher(fetched: list[str]) -> Callable[[str], str]:
+def _slow_fetcher(fetched: list[str], deadline_s: float = 0.2) -> Callable[[str], str]:
     def fetch(url: str) -> str:
         fetched.append(url)
+        # The deadline starts when the first fetch does, once, like the worker's
+        # one alarm. Started before capture_message, it was a wall-clock budget
+        # for the claim and index writes ahead of the fetch: a slow runner spent
+        # it there and the alarm fired before any fetch (#167, offline CI run).
+        if len(fetched) == 1:
+            signal.setitimer(signal.ITIMER_REAL, deadline_s)
         # A hung title fetch, ten times the deadline. The deadline's handler
         # raises out of this sleep.
         time.sleep(2)
@@ -271,7 +277,7 @@ def test_a_failed_release_does_not_swallow_the_worker_deadline(
     # claim is released and the second URL is never touched.
     ok_db = _fresh_db(tmp_path, "ok")
     fetched: list[str] = []
-    with _real_deadline(0.2), pytest.raises(cli.HookTerminated):
+    with _real_deadline(), pytest.raises(cli.HookTerminated):
         _capture(ok_db, _FakeZotero(), _slow_fetcher(fetched), TWO_URLS)
     assert fetched == [URL_A]
     assert lookup_url(ok_db, URL_A) is None
@@ -285,7 +291,7 @@ def test_a_failed_release_does_not_swallow_the_worker_deadline(
     fetched = []
     z = _FakeZotero()
     with known_defect(pytest.fail.Exception):
-        with _real_deadline(0.2), pytest.raises(cli.HookTerminated):
+        with _real_deadline(), pytest.raises(cli.HookTerminated):
             _capture(db, z, _slow_fetcher(fetched), TWO_URLS)
     assert fetched == [URL_A]
     assert z.posted == []
@@ -540,15 +546,6 @@ def test_an_interrupted_drain_leaves_the_rest_of_the_queue_as_it_was(tmp_path: P
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason=(
-        "drain.py:127: failed attempts are counted only after the loop, so an "
-        "interrupt later in the same pass discards the count for every entry that "
-        "already failed, and a drain that is always cut short never abandons them"
-    ),
-)
 def test_an_interrupted_drain_still_counts_the_failures_before_it(tmp_path: Path) -> None:
     """RETRY_MAX_ATTEMPTS bounds the queue only if every failed replay is
     counted. A pass cut short after one entry failed must still count it."""

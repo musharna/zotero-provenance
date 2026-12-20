@@ -47,7 +47,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from conftest import PLUGIN_ROOT, KnownDefect, clean_env, known_defect
+from conftest import PLUGIN_ROOT, clean_env, known_defect
 
 import zotero_capture.capture as cap
 import zotero_capture.cli as cli
@@ -783,8 +783,9 @@ def test_drain_dry_run_lists_without_writing(env, zotero, monkeypatch, capsys):
         "would retry   : 1",
         "abandoned     : 1",
         "",
-        f"Abandoned entries are no longer queued. They failed {RETRY_MAX_ATTEMPTS} "
-        "times; the last error for each is in the log.",
+        # A dry run removes nothing (asserted below), so it must not say so.
+        f"Entries it would abandon have failed {RETRY_MAX_ATTEMPTS} times; "
+        "a drain without --dry-run removes them. Nothing was removed.",
     ]
     assert zotero.state.requests == []
     assert len(retry_queue_entries(env / "url_index.db")) == 2
@@ -940,22 +941,12 @@ def test_source_delta_buckets_exactly_and_its_report_recaptures_nothing(
     "symptom",
     [
         "header",
-        pytest.param(
-            "bucket",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="source_delta.py uses --since only to select items; "
-                "delta.bucket_items then counts every seen: date, so a 2020 sighting "
-                "makes an item first seen today in a 30-day report 'Persisting'",
-            ),
-        ),
+        "bucket",
     ],
 )
 def test_source_delta_counts_only_runs_inside_the_window(env, zotero, monkeypatch, capsys, symptom):
-    """One case per symptom: both came from one unfiltered `seen_dates`. Master
-    fixed the header (it counts only in-window runs); the bucketing still counts
-    every date, so that case stays a strict xfail until it is fixed too."""
+    """One case per symptom: both came from one unfiltered `seen_dates`. The
+    header counts only in-window runs, and so does the bucketing."""
     zotero.seed(
         "OLDANDNW",
         PAPER,

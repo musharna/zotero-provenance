@@ -610,11 +610,16 @@ def test_the_schema_is_idempotent_and_complete(tmp_path: Path) -> None:
     db = tmp_path / "i.db"
     init_db(db)
     init_db(db)
+    # Each migration names its table: "ALTER TABLE <table> ADD COLUMN <column> ...".
+    added = {(stmt.split()[2], stmt.split()[5]) for stmt in MIGRATIONS}
     with sqlite3.connect(db) as raw:
-        cols = {r[1] for r in raw.execute("PRAGMA table_info(url_index)")}
+        cols = {
+            (table, r[1])
+            for table in {t for t, _ in added}
+            for r in raw.execute(f"PRAGMA table_info({table})")
+        }
         tables = {r[0] for r in raw.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     raw.close()
-    added = {stmt.split("ADD COLUMN ")[1].split()[0] for stmt in MIGRATIONS}
     assert added <= cols
     assert {"url_index", "index_identity", "pending_tags", "claim_link", "retry_queue"} <= tables
 

@@ -34,7 +34,7 @@ import json
 import os
 import time
 import uuid
-from collections import defaultdict
+from collections.abc import Iterator
 from pathlib import Path
 
 
@@ -55,10 +55,14 @@ class OperationJournal:
 
     def __init__(self, db_path: Path, command: str, *, args: str = "") -> None:
         self.path = journal_path(db_path)
-        self.op_id = uuid.uuid4().hex
+        # Minted per run, in __enter__. It named the object, so a second run on
+        # the same object shared the first run's id, the first run's end record
+        # closed it too, and a kill during it read as a finished run.
+        self.op_id = ""
         self.command = command
         self.args = args
         self.seq = 0
+        self._open = False
 
     def _write(self, record: dict) -> None:
         record["op_id"] = self.op_id
@@ -81,18 +85,39 @@ class OperationJournal:
             os.fsync(fh.fileno())
 
     def __enter__(self) -> "OperationJournal":
+        if self._open:
+            # A nested entry would start a second run while the first is still
+            # open; its exit would then close a run that is still going.
+            raise RuntimeError(f"OperationJournal({self.command!r}) is already open")
+        self.op_id = uuid.uuid4().hex
+        self.seq = 0
         self._write({"event": "start", "args": self.args, "pid": os.getpid()})
+        # Open only once the start is on disk: a step is reportable only if the
+        # run it belongs to can be seen to have started.
+        self._open = True
         return self
 
     def __exit__(self, exc_type, exc, tb) -> bool:
-        self._write(
-            {
-                "event": "end",
-                "steps": self.seq,
-                "failed": None if exc_type is None else _describe(exc_type, exc),
-            }
-        )
+        try:
+            self._write(
+                {
+                    "event": "end",
+                    "steps": self.seq,
+                    "failed": None if exc_type is None else _describe(exc_type, exc),
+                }
+            )
+        finally:
+            self._open = False
         return False
+
+    def _require_open(self, what: str) -> None:
+        # Without a start record a step belongs to no run: nothing reports it
+        # if the pass is killed, and no end record ever closes it.
+        if not self._open:
+            raise RuntimeError(
+                f"OperationJournal.{what}() outside a run: enter the journal "
+                f"(`with OperationJournal(...) as journal:`) before journalling into it"
+            )
 
     def step(self, *, target: str, action: str, before: dict | None = None) -> int:
         """Record a mutation BEFORE it happens, with what it is about to replace.
@@ -101,6 +126,7 @@ class OperationJournal:
         repair it carries the URL being overwritten, which exists nowhere else
         once the write lands.
         """
+        self._require_open("step")
         # Counted only once written: a step whose record could not be written
         # (a `before` that is not JSON, a full disk) was never journalled, and
         # the end record's `steps` counts journalled steps.
@@ -119,6 +145,7 @@ class OperationJournal:
 
     def outcome(self, seq: int, state: str, detail: str = "") -> None:
         """Close one step: done, refused, or failed."""
+        self._require_open("outcome")
         self._write({"event": "outcome", "seq": seq, "state": state, "detail": detail[:500]})
 
 
@@ -142,25 +169,39 @@ def read_events(db_path: Path) -> list[dict]:
     An absent journal is an empty one. A journal that is there and cannot be
     read raises: an unreadable record of destructive runs is not a clean one.
     """
+    return list(iter_events(db_path))
+
+
+def iter_events(db_path: Path) -> Iterator[dict]:
+    """`read_events`, one record at a time.
+
+    The journal is append-only and never rotated, so it grows with every run
+    ever made. Reading it whole on each health check made the check's memory
+    grow with the journal's age; this holds one line at a time.
+    """
     try:
-        text = journal_path(db_path).read_text(encoding="utf-8", errors="replace")
+        fh = journal_path(db_path).open("r", encoding="utf-8", errors="replace")
     except FileNotFoundError:
-        # Checked by reading, not by `exists()` first: a journal rotated away
+        # Checked by opening, not by `exists()` first: a journal rotated away
         # between the check and the read is absent, not an error.
-        return []
-    events: list[dict] = []
-    for line in text.splitlines():
-        try:
-            event = json.loads(line)
-        except (ValueError, RecursionError):
-            # A torn final line is what an interruption looks like. Skipping it
-            # is right; treating the whole journal as unreadable is not.
-            continue
-        if isinstance(event, dict):
-            # Anything else is not a record this module wrote. One bad line
-            # is skipped; it must not take the readable ones with it.
-            events.append(event)
-    return events
+        return
+    with fh:
+        for raw in fh:
+            # str.splitlines per line, as the whole-file read split: it also
+            # breaks at \x1c-\x1e, \x85, \u2028 and \u2029, which file
+            # iteration alone does not.
+            for line in raw.splitlines():
+                try:
+                    event = json.loads(line)
+                except (ValueError, RecursionError):
+                    # A torn final line is what an interruption looks like.
+                    # Skipping it is right; treating the whole journal as
+                    # unreadable is not.
+                    continue
+                if isinstance(event, dict):
+                    # Anything else is not a record this module wrote. One bad
+                    # line is skipped; it must not take the readable ones with it.
+                    yield event
 
 
 def unfinished_operations(db_path: Path) -> list[dict]:
@@ -173,37 +214,38 @@ def unfinished_operations(db_path: Path) -> list[dict]:
     started in. `ts` is local wall-clock time to the second, which steps back
     at a clock change and ties within a second, so it is reported, not sorted on.
     """
-    by_op: dict[str, dict] = {}
-    ended: set[str] = set()
-    steps: dict[str, list[dict]] = defaultdict(list)
-    for event in read_events(db_path):
+    # Only the runs open at this point in the journal: an end drops its run.
+    # Keeping every run, ended or not, with all its steps, held the whole
+    # journal in memory, and the journal grows with every run ever made.
+    open_runs: dict[str, dict] = {}
+    for event in iter_events(db_path):
         op_id = event.get("op_id")
         if not op_id or not isinstance(op_id, str):
             # Every op_id this module writes is a uuid hex string; anything
             # else is a damaged record, and an unhashable one would raise.
             continue
-        if event.get("event") == "start":
-            by_op[op_id] = event
-        elif event.get("event") == "end":
-            ended.add(op_id)
-        elif event.get("event") == "step":
-            steps[op_id].append(event)
-
-    out = []
-    for op_id, start in by_op.items():
-        if op_id in ended:
-            continue
-        op_steps = steps.get(op_id, [])
-        out.append(
-            {
+        kind = event.get("event")
+        if kind == "start":
+            # Re-inserted, not updated in place: a start for an id already
+            # seen begins a new run, which is the newest. (Journals written
+            # before op_id was minted per run reuse an id across runs.)
+            open_runs.pop(op_id, None)
+            open_runs[op_id] = {
                 "op_id": op_id,
-                "command": start.get("command"),
-                "started": start.get("ts"),
-                "args": start.get("args", ""),
-                "steps": len(op_steps),
-                "last_target": op_steps[-1].get("target") if op_steps else None,
+                "command": event.get("command"),
+                "started": event.get("ts"),
+                "args": event.get("args", ""),
+                "steps": 0,
+                "last_target": None,
             }
-        )
-    # by_op is in insertion order, which is journal order.
+        elif kind == "end":
+            open_runs.pop(op_id, None)
+        elif kind == "step" and op_id in open_runs:
+            run = open_runs[op_id]
+            run["steps"] += 1
+            run["last_target"] = event.get("target")
+
+    # open_runs is in insertion order, which is journal order.
+    out = list(open_runs.values())
     out.reverse()
     return out

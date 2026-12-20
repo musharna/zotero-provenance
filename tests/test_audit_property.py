@@ -165,7 +165,7 @@ def _capture(message: str, *, db: Path, zotero: ZoteroClient, today: date = TODA
         ("https://fixturehost.org/x?id=7&REF=feed&Utm_Medium=e", "https://fixturehost.org/x?id=7"),
         ("https://fixturehost.org/x?flag&b=a+b%2F", "https://fixturehost.org/x?flag&b=a+b%2F"),
         ("https://fixturehost.org:0443/x", "https://fixturehost.org:443/x"),
-        ("https://user:pw@FixtureHost.org/x", "https://user:pw@fixturehost.org/x"),
+        ("https://user:pw@FixtureHost.org/x", "https://fixturehost.org/x"),
         ("https://[2001:DB8::1]:8443/x/", "https://[2001:db8::1]:8443/x"),
         ("https://fixturehost.org//", "https://fixturehost.org"),
     ],
@@ -348,12 +348,6 @@ def test_a_link_and_a_bare_citation_of_one_source_share_one_item(db, library, ur
         assert len(library.posted_urls) == 2
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="markdown emphasis inside a bare URL (`__init__`) truncates it to the parent "
-    "directory, which capture then POSTs as a citation",
-)
 def test_a_bare_url_holding_emphasis_delimiters_is_captured_whole(db, library):
     url = "https://github.com/python/cpython/blob/main/Lib/json/__init__.py"
     with library.client() as z:

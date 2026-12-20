@@ -27,7 +27,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from conftest import KnownDefect, known_defect
+from conftest import known_defect
 from zotero_capture import title_fetcher
 from zotero_capture.cli import run_capture
 from zotero_capture.doi_gate import run_ghostcite
@@ -80,12 +80,6 @@ class _FakeZotero:
         return httpx.Response(204)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="canonicalize() keeps URL userinfo, so a password or token in a cited URL "
-    "is POSTed to the synced Zotero library and stored in the local index",
-)
 def test_a_credential_in_a_cited_url_never_leaves_the_machine(tmp_path) -> None:
     """A git remote with a token in it is ordinary assistant output.
 
@@ -270,12 +264,6 @@ def test_a_dot_segment_url_is_not_corroborated_as_an_existing_repository() -> No
     assert (slug, verdict, seen) == (None, UNKNOWN, [])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="_github_title() puts unvalidated path segments into the API URL, so a "
-    "cited https://github.com/../user sends GITHUB_TOKEN to api.github.com/user",
-)
 def test_the_title_fetcher_sends_the_github_token_only_to_a_repository_endpoint(
     monkeypatch,
 ) -> None:
@@ -303,8 +291,7 @@ def test_the_title_fetcher_sends_the_github_token_only_to_a_repository_endpoint(
     credentialed = sorted(
         path for host, path, auth in seen if host == "api.github.com" and auth is not None
     )
-    with known_defect():
-        assert [p for p in credentialed if not p.startswith("/repos/")] == []
+    assert [p for p in credentialed if not p.startswith("/repos/")] == []
 
 
 # --------------------------------------------------------------------------

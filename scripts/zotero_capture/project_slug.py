@@ -35,6 +35,21 @@ def _segment_under_root(cwd: Path, root: Path) -> str | None:
     return parts[0] if parts else None
 
 
+def _expand_root(entry: str, home: str | None) -> Path:
+    """Expand a leading `~` with the HOME of the mapping `derive_slug` was handed.
+
+    `Path.expanduser` reads the process environment, so a caller's mapping was
+    half-honoured: its HOME named the HOME root while `~` in its
+    ZOTERO_CAPTURE_PROJECT_ROOTS meant another directory. Without a HOME in the
+    mapping a bare `~` is left as written (a relative path no cwd lies under).
+    `~user` names that user's home, which no HOME variable decides.
+    """
+    parts = Path(entry).parts
+    if parts and parts[0] == "~":
+        return Path(home, *parts[1:]) if home else Path(entry)
+    return Path(entry).expanduser()
+
+
 def derive_slug(
     cwd: str | os.PathLike[str] | None,
     *,
@@ -54,7 +69,10 @@ def derive_slug(
         return override
     if not cwd:
         return FALLBACK_SLUG
-    path = Path(cwd)
+    # Absolute and normalised, so the directory `_git_root` names is the one the
+    # OS answered for: the OS resolves `repo/sub/..` to `repo` when probing for
+    # `.git`, and the lexical path's last component there is "..".
+    path = Path(os.path.abspath(cwd))
 
     root = _git_root(path)
     if root is not None and root.name:
@@ -62,8 +80,8 @@ def derive_slug(
 
     roots: list[Path] = []
     extra = env.get("ZOTERO_CAPTURE_PROJECT_ROOTS", "")
-    roots.extend(Path(p).expanduser() for p in extra.split(os.pathsep) if p)
     home = env.get("HOME")
+    roots.extend(_expand_root(p, home) for p in extra.split(os.pathsep) if p)
     if home:
         roots.append(Path(home))
     for candidate_root in roots:

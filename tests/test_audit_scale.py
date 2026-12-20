@@ -2,8 +2,8 @@
 
 Nothing here reads a clock. Each bound is a COUNT the code under test can be
 made to report -- HTTP requests served, bytes pulled off a response stream,
-title fetches spent, rows written, bytes allocated (tracemalloc), or line events
-executed inside difflib -- so a slow CI host cannot fail a test and a fast one
+title fetches spent, rows written, bytes allocated (tracemalloc), or Python line
+events executed -- so a slow CI host cannot fail a test and a fast one
 cannot hide a regression.
 
 Every Zotero call goes through the real `ZoteroClient` over `httpx.MockTransport`
@@ -45,7 +45,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from conftest import SCRIPTS_DIR, KnownDefect, clean_env, known_defect
+from conftest import SCRIPTS_DIR, clean_env, known_defect
 from zotero_capture import capture as cap
 from zotero_capture import health, opjournal, snapshot, staleness, title_fetcher
 from zotero_capture.capture import MAX_REENRICH_PER_RUN, capture_message
@@ -479,12 +479,6 @@ def _nested_list(levels: int, url: str) -> str:
     return "\n".join(lines)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="a markdown list nested 10 deep halts markdown-it's block parse (maxNesting=20), "
-    "dropping that URL and every citation after it in the message",
-)
 def test_a_deeply_nested_outline_does_not_drop_the_citations_after_it():
     before, deep, after = (
         "https://before.org/a",
@@ -611,13 +605,9 @@ def test_a_deeply_nested_registry_resolves_to_unknown(tmp_path):
     assert resolved == (None, None)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="staleness.installed_version catches only OSError/ValueError, so a deeply nested "
-    "plugin.json raises RecursionError out of capture_message and the message is lost",
-)
 def test_a_deeply_nested_manifest_is_unknown_and_capture_proceeds(tmp_path, tmp_db, monkeypatch):
+    # Was a strict xfail: installed_version caught only OSError/ValueError, so
+    # this raised RecursionError out of capture_message. Fixed in staleness.py.
     manifest = tmp_path / "plugin.json"
     monkeypatch.setenv("ZOTERO_PROVENANCE_INSTALLED_MANIFEST", str(manifest))
     # The suite stubs this for every test; this one needs the real reader.
@@ -631,12 +621,9 @@ def test_a_deeply_nested_manifest_is_unknown_and_capture_proceeds(tmp_path, tmp_
 
     manifest.write_text(DEEP_JSON)
     # Unreadable means UNKNOWN, which does not refuse: the message is captured.
-    with known_defect(RecursionError):
-        second = _on_a_bounded_stack(
-            lambda: _capture(
-                "See https://two.org/b today.", tmp_db, zot.client(), CountingFetcher()
-            )
-        )
+    second = _on_a_bounded_stack(
+        lambda: _capture("See https://two.org/b today.", tmp_db, zot.client(), CountingFetcher())
+    )
     assert (second.refused, second.urls_new) == (None, 1)
     assert _on_a_bounded_stack(staleness.installed_version) == ""
 
@@ -680,12 +667,6 @@ _RESOLVER_CASES = {
 }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="the DOI/arXiv/PubMed/GitHub resolvers read the whole API response with client.get, "
-    "uncapped, while the HTML path stops at MAX_BYTES",
-)
 @pytest.mark.parametrize("case", sorted(_RESOLVER_CASES))
 def test_identifier_resolvers_read_no_more_than_the_page_path_does(case):
     url, api_host, ctype, head, tail, title = _RESOLVER_CASES[case]
@@ -706,8 +687,7 @@ def test_identifier_resolvers_read_no_more_than_the_page_path_does(case):
     huge_api = CountingStream(head + b"a" * 8_000_000 + tail)
     client = _fetch_client({api_host: (ctype, huge_api)})
     title_fetcher.fetch_title(url, client=client)
-    with known_defect():
-        assert huge_api.served <= ceiling, f"pulled {huge_api.served} bytes > {ceiling}"
+    assert huge_api.served <= ceiling, f"pulled {huge_api.served} bytes > {ceiling}"
 
 
 class _ScanWork:
@@ -760,8 +740,33 @@ def test_the_title_stop_condition_is_linear_in_the_bytes_received(monkeypatch):
     )
 
 
-def _difflib_line_events(fn):
-    """(line events executed inside difflib while running fn, fn's result)."""
+class _TracedDigest(str):
+    """A unit digest whose hash and comparisons run Python code.
+
+    Work a C builtin does on digests -- a dict probe, `in` or `.index` on a
+    list, a sort -- otherwise executes no line a tracer can see. Through this
+    type every such step does, so the count below covers whatever mechanism
+    `stable_digest` uses, not one library's internals.
+    """
+
+    __slots__ = ()
+
+    def __hash__(self) -> int:
+        return str.__hash__(self)
+
+    def __eq__(self, other: object) -> bool:
+        return str.__eq__(self, other)
+
+    def __lt__(self, other: str) -> bool:
+        return str.__lt__(self, other)
+
+
+def _line_events(fn):
+    """(Python line events executed anywhere while running fn, fn's result).
+
+    Counted in every module, not in one: a probe scoped to difflib read 0 for
+    any `stable_digest` that stopped calling difflib, quadratic or not.
+    """
     count = 0
 
     def local(frame, event, arg):
@@ -771,7 +776,7 @@ def _difflib_line_events(fn):
         return local
 
     def tracer(frame, event, arg):
-        return local if frame.f_code.co_filename.endswith("difflib.py") else None
+        return local
 
     previous = sys.gettrace()
     sys.settrace(tracer)
@@ -786,32 +791,26 @@ def _two_identical_reads(body: bytes) -> tuple[snapshot.PageRead, int]:
     digester = snapshot._ChunkDigester()
     for i in range(0, len(body), 4096):
         digester.update(body[i : i + 4096])
-    units = digester.finish()
+    units = tuple(snapshot.UnitRead(_TracedDigest(u.digest), u.nbytes) for u in digester.finish())
     read = snapshot.PageRead(
         digest="d", final_url="https://x.org/", covers_bytes=len(body), complete=True, units=units
     )
     return read, len(units)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="stable_digest aligns units with difflib.SequenceMatcher(autojunk=False), which is "
-    "quadratic when a document repeats one unit, e.g. a zero-filled file up to the 32 MiB cap",
-)
 def test_stable_digest_work_grows_linearly_with_a_repetitive_document():
     size = 200 * 1024
     varied, n_varied = _two_identical_reads(os.urandom(size))
-    work, stable = _difflib_line_events(lambda: snapshot.stable_digest(varied, varied))
+    work, stable = _line_events(lambda: snapshot.stable_digest(varied, varied))
     assert stable.covers_bytes == size
-    assert work <= 50 * n_varied  # about 14 per unit, measured
+    assert work <= 50 * n_varied  # about 18 per unit, measured; difflib took 25
 
     uniform, n_uniform = _two_identical_reads(b"\x00" * size)
     assert n_uniform == size // snapshot.CHUNK_MAX
-    work, stable = _difflib_line_events(lambda: snapshot.stable_digest(uniform, uniform))
+    work, stable = _line_events(lambda: snapshot.stable_digest(uniform, uniform))
     assert stable.covers_bytes == size
     with known_defect():
-        assert work <= 50 * n_uniform, f"{work} difflib line events for {n_uniform} units"
+        assert work <= 50 * n_uniform, f"{work} line events for {n_uniform} units"
 
 
 def _peak_bytes(fn) -> tuple[int, object]:
@@ -824,12 +823,6 @@ def _peak_bytes(fn) -> tuple[int, object]:
         tracemalloc.stop()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="opjournal.read_events loads the whole operations journal (read_text, splitlines, "
-    "every event) on each health check; memory grows with the journal's age",
-)
 def test_reading_a_long_journal_for_interrupted_runs_takes_bounded_memory(tmp_path):
     db = tmp_path / "url_index.db"
     path = opjournal.journal_path(db)

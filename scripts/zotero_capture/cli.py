@@ -12,8 +12,10 @@ import sys
 import time
 import uuid
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from datetime import date
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .capture import CaptureResult, capture_message
 from .logging_setup import configure_hook_logging
@@ -21,10 +23,14 @@ from .config import Config, ConfigError, _state_dir, load_config
 from .project_slug import derive_slug
 from .sqlite_cache import IndexIdentityMismatch, lookup_url, require_identity
 from .staleness import installed_version, stale_reason
+from . import title_fetcher as fetcher_module
 from .title_fetcher import fetch_title
 from .url_processing import canonicalize
 from . import __version__
 from .zotero_client import api_base, ZoteroClient
+
+if TYPE_CHECKING:
+    import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -193,6 +199,24 @@ def build_client(config: Config, *, timeout: float | None = None) -> ZoteroClien
     )
 
 
+def _append_record(log_path: Path, record: Mapping[str, object]) -> None:
+    """Append `record` to the log as one JSON line, starting a new line if needed.
+
+    A writer killed mid-append (the hook's `timeout`, a SIGKILL) leaves a final
+    line with no newline. Appending straight onto it merged the next record into
+    the fragment, so a refusal written there parsed as nothing and health never
+    saw it. The separator is decided from the file's last byte and written in the
+    same `write` as the record.
+    """
+    line = (json.dumps(record) + "\n").encode("utf-8")
+    with log_path.open("a+b") as fh:
+        if fh.seekable() and fh.seek(0, os.SEEK_END):
+            fh.seek(-1, os.SEEK_END)
+            if fh.read(1) != b"\n":
+                line = b"\n" + line
+        fh.write(line)
+
+
 def _emit_bootstrap_event(event: str, detail: str) -> None:
     """Record a failure that happened BEFORE any capture could be attempted.
 
@@ -206,18 +230,15 @@ def _emit_bootstrap_event(event: str, detail: str) -> None:
     try:
         log_path = _state_dir(os.environ) / "capture.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        with log_path.open("a", encoding="utf-8") as handle:
-            handle.write(
-                json.dumps(
-                    {
-                        "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                        "event": event,
-                        "detail": detail[:500],
-                        "version": __version__,
-                    }
-                )
-                + "\n"
-            )
+        _append_record(
+            log_path,
+            {
+                "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "event": event,
+                "detail": detail[:500],
+                "version": __version__,
+            },
+        )
     except Exception as exc:
         # If the reporter of failures fails, say so on stderr — which the hook
         # appends to the log — rather than swallowing it. A silent failure
@@ -350,24 +371,37 @@ def _emit_log(
         "collection": (identity or {}).get("collection_key", ""),
         "errors": [{"url": e.url, "code": e.code, "message": e.message} for e in result.errors],
     }
-    with log_path.open("a") as fh:
-        fh.write(json.dumps(obj) + "\n")
+    _append_record(log_path, obj)
 
 
 def _read_message_stdin() -> str:
-    """The message on stdin, with an undecodable byte costing only that byte.
+    """The message on stdin, decoded as UTF-8, an undecodable byte costing only that byte.
 
     A strict decoder (any UTF-8 locale) raised on one bad byte and lost every
     citation in the message; on the --detach path the read is the first thing
-    main does, so it escaped as a traceback. The stream's own encoding is kept;
-    only its error handling changes. A closed stdin (`<&-`) is no message.
+    main does, so it escaped as a traceback. The hooks write UTF-8 whatever the
+    locale (jq emits UTF-8), so the stream is read as UTF-8: keeping the locale's
+    codec garbled an em dash under latin1 and turned it into surrogates under
+    ASCII, which lost the claim link. A closed stdin (`<&-`) is no message.
     """
     stream = sys.stdin
     if stream is None:
         return ""
     if isinstance(stream, io.TextIOWrapper):
-        stream.reconfigure(errors="replace")
+        stream.reconfigure(encoding="utf-8", errors="replace")
     return stream.read()
+
+
+def _os_text(value: str) -> str:
+    """Text the OS decoded for us (argv, environ), recovered as the UTF-8 the hooks wrote.
+
+    Python decodes argv with the locale's codec, so under a non-UTF-8 locale the
+    hook's `--cwd .../café` arrived as surrogates (ASCII) or as "cafÃ©" (latin1).
+    `os.fsencode` gives back the original bytes; an invalid byte costs only itself.
+    Applied to the derived slug, not to the path: the path still has to name a
+    file the filesystem can find in its own encoding.
+    """
+    return os.fsencode(value).decode("utf-8", "replace")
 
 
 def run_capture(
@@ -494,6 +528,24 @@ def run_triage(
     return 0
 
 
+def _shared_client_fetcher(stack: ExitStack) -> Callable[[str], str]:
+    """`fetch_title` over one HTTP client for the whole capture, built on first use.
+
+    Passing bare `fetch_title` made it build and close a client per URL, so three
+    links to one host paid for three pools and three TCP/TLS handshakes. The
+    client is built lazily so a message with no new URL builds none; `stack`
+    closes it when the capture ends.
+    """
+    client: list[httpx.Client] = []
+
+    def fetch(url: str) -> str:
+        if not client:
+            client.append(stack.enter_context(fetcher_module.build_fetch_client()))
+        return fetch_title(url, client=client[0])
+
+    return fetch
+
+
 def main(argv: list[str] | None = None) -> int:
     if os.environ.get("ZOTERO_CAPTURE_DISABLE") == "1":
         return 0
@@ -537,8 +589,8 @@ def main(argv: list[str] | None = None) -> int:
         log_path = Path(args.log_path) if args.log_path else config.log_path
 
         # The slug reads the filesystem; inside the guard like everything else.
-        project = args.project or derive_slug(args.cwd)
-        with build_client(config) as zotero:
+        project = _os_text(args.project or derive_slug(args.cwd))
+        with build_client(config) as zotero, ExitStack() as fetch_clients:
             if triage:
                 return run_triage(
                     url=args.triage,
@@ -559,7 +611,7 @@ def main(argv: list[str] | None = None) -> int:
                 today=date.today(),
                 db_path=db_path,
                 zotero=zotero,
-                title_fetcher=fetch_title,
+                title_fetcher=_shared_client_fetcher(fetch_clients),
                 log_path=log_path,
                 origin=args.origin,
                 session=args.session,
@@ -578,9 +630,10 @@ def main(argv: list[str] | None = None) -> int:
         # loop cannot swallow it, which means it arrives HERE and nowhere
         # else catches it: left alone it printed a traceback that health
         # counted as an unreadable log, and the next success erased. It is a
-        # refusal of ours and is recorded as one.
+        # refusal of ours and is recorded as one. A triage cut off here never
+        # added its tag, so it is a failure like any other triage failure.
         _emit_bootstrap_event("hook-terminated", str(e))
-        return 0
+        return 1 if triage else 0
     except Exception as e:
         logging.exception("zotero-provenance capture failed")
         _emit_bootstrap_event("capture-bootstrap-error", f"{type(e).__name__}: {e}")

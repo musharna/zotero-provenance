@@ -31,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from zotero_capture.backfill import backfill  # noqa: E402
 from zotero_capture.cli import build_client  # noqa: E402
-from zotero_capture.config import load_config  # noqa: E402
+from zotero_capture.config import ConfigError, load_config  # noqa: E402
 from zotero_capture.opjournal import OperationJournal  # noqa: E402
 from zotero_capture.prune import format_prune_report, prune  # noqa: E402
 from zotero_capture.title_fetcher import (  # noqa: E402
@@ -149,7 +149,11 @@ def main() -> int:
         p.error("--host cannot be combined with --prune (prune sweeps every host)")
     hosts = set(args.hosts) if args.hosts else None
 
-    config = load_config()
+    try:
+        config = load_config()
+    except ConfigError as e:
+        print(f"{p.prog}: {e}", file=sys.stderr)
+        return 1
     started = time.monotonic()
 
     if args.prune:

@@ -452,12 +452,6 @@ def test_a_run_after_a_torn_journal_tail_is_still_reported_when_interrupted(
     }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="cli._emit_bootstrap_event appends after a torn capture.log line without "
-    "a separator; the refusal it records merges into the fragment and health never sees it",
-)
 def test_a_refusal_logged_after_a_torn_capture_log_line_is_reported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

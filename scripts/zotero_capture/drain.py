@@ -83,8 +83,6 @@ def drain(
     human to look at why. Abandoning is reported, never silent.
     """
     result = DrainResult()
-    # Failed replays whose attempt nobody has counted yet; see _count_attempts.
-    uncounted: list[tuple[RetryEntry, str]] = []
     for entry in retry_queue_entries(db_path, limit=limit):
         result.examined += 1
         url = entry["url_canonical"]
@@ -128,12 +126,12 @@ def drain(
             result.dropped_urls.append(url)
             continue
         if verdict == _FAILED:
-            uncounted.append((entry, why))
+            # Counted now, not after the pass: an interrupt later in the pass
+            # must not discard an attempt this entry has already spent.
+            _count_attempt(db_path, entry, why)
         result.still_failing += 1
         result.still_failing_urls.append(url)
 
-    if uncounted:
-        _count_attempts(db_path, uncounted)
     return result
 
 
@@ -178,30 +176,32 @@ def _judge(db_path, url: str, outcome: object) -> tuple[str, str]:
     return _RECOVERED, ""
 
 
-def _count_attempts(db_path, uncounted: list[tuple[RetryEntry, str]]) -> None:
-    """Count the attempt for each failed replay that nothing else counted.
+def _count_attempt(db_path, entry: RetryEntry, why: str) -> None:
+    """Count the attempt for a failed replay, unless something else counted it.
 
     capture_message re-queues a Zotero API error itself, which increments the
     entry, but not a replay that raised, an unexpected error, or a replay that
     wrote nothing for the URL. Those were retried by every drain for ever and
     never reached RETRY_MAX_ATTEMPTS. An entry whose count already moved, or
     that is no longer queued, was settled by someone else and is left alone.
+
+    It runs as soon as the replay is judged. Deferred to the end of the pass, a
+    Ctrl-C on a later entry discarded every count before it, so a drain that
+    was always cut short never abandoned anything.
     """
-    now = datetime.now(timezone.utc).isoformat()
+    url = entry["url_canonical"]
     current = {e["url_canonical"]: e["attempts"] for e in retry_queue_entries(db_path)}
-    for entry, why in uncounted:
-        url = entry["url_canonical"]
-        if current.get(url) != entry["attempts"]:
-            continue
-        enqueue_retry(
-            db_path,
-            url_canonical=url,
-            project=entry["project"],
-            context=entry["context"],
-            seen_date=entry["seen_date"],
-            error=why or entry["last_error"],
-            now=now,
-        )
+    if current.get(url) != entry["attempts"]:
+        return
+    enqueue_retry(
+        db_path,
+        url_canonical=url,
+        project=entry["project"],
+        context=entry["context"],
+        seen_date=entry["seen_date"],
+        error=why or entry["last_error"],
+        now=datetime.now(timezone.utc).isoformat(),
+    )
 
 
 def format_drain_report(result: DrainResult, *, dry_run: bool) -> list[str]:
@@ -232,8 +232,15 @@ def format_drain_report(result: DrainResult, *, dry_run: bool) -> list[str]:
     lines.append(f"abandoned     : {result.abandoned}")
     if result.abandoned:
         lines.append("")
-        lines.append(
-            "Abandoned entries are no longer queued. They failed "
-            f"{RETRY_MAX_ATTEMPTS} times; the last error for each is in the log."
-        )
+        if dry_run:
+            # A dry run removes nothing, so the sentence below would be false.
+            lines.append(
+                f"Entries it would abandon have failed {RETRY_MAX_ATTEMPTS} times;"
+                " a drain without --dry-run removes them. Nothing was removed."
+            )
+        else:
+            lines.append(
+                "Abandoned entries are no longer queued. They failed "
+                f"{RETRY_MAX_ATTEMPTS} times; the last error for each is in the log."
+            )
     return lines

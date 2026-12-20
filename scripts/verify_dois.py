@@ -27,7 +27,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from zotero_capture.config import load_config  # noqa: E402
+from zotero_capture.config import ConfigError, load_config  # noqa: E402
 from zotero_capture.doi_gate import (  # noqa: E402
     doi_of,
     format_gate_report,
@@ -43,11 +43,24 @@ def main() -> int:
     p.add_argument("--limit", type=int, default=None, help="only the first N DOIs")
     p.add_argument("--max-rps", type=float, default=2.0, help="cap outbound requests per second")
     args = p.parse_args()
+    # list(...)[:-1] is every DOI but the last: a negative cap would silently
+    # skip a source and still report a clean result.
+    if args.limit is not None and args.limit < 0:
+        p.error("--limit must be >= 0")
 
-    db_path = load_config().db_path
-    # A connection's own `with` ends a transaction; it does not close.
-    with closing(sqlite3.connect(db_path)) as conn:
-        urls = [r[0] for r in conn.execute("SELECT url_canonical FROM url_index")]
+    try:
+        db_path = load_config().db_path
+    except ConfigError as e:
+        print(f"{p.prog}: {e}", file=sys.stderr)
+        return 1
+    # Before the first capture there is no index: that is an empty library, not
+    # an error. Checked first because connecting would create the file, and
+    # this tool is read-only.
+    urls: list[str] = []
+    if db_path.exists():
+        # A connection's own `with` ends a transaction; it does not close.
+        with closing(sqlite3.connect(db_path)) as conn:
+            urls = [r[0] for r in conn.execute("SELECT url_canonical FROM url_index")]
 
     by_url: dict[str, str] = {}
     for url in urls:
