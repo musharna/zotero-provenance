@@ -99,6 +99,14 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### The health check said a killed run had "last touched None"
+
+A run killed before its first step (a prune stopped during its collection walk)
+has no step to name, and the health warning printed the missing target as
+`last touched None`, which reads as a row to go and check. Reproduced on 0.66.0
+from a journal holding only a `start` record. The warning now gives the step
+count alone when no target was recorded.
+
 ### The health warning named only the kinds of the first five open incidents
 
 The SessionStart warning states the total of open integrity incidents, lists

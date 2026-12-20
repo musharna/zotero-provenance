@@ -328,9 +328,12 @@ def main(argv: list[str] | None = None) -> int:
     # with the exception named, so this reports the genuinely unexplained ones
     # rather than every failure.
     for op in unfinished_operations(state / "url_index.db"):
+        # A run killed before its first step (or whose last step named no
+        # target) touched nothing nameable; `None` is not a row to go check.
+        touched = "" if op["last_target"] is None else f"; last touched {op['last_target']}"
         warnings.append(
             f"a `{op['command']}` run started {op['started']} never finished "
-            f"({op['steps']} step(s); last touched {op['last_target']}) — "
+            f"({op['steps']} step(s){touched}) — "
             f"see {state / 'url_index.db.operations.jsonl'}"
         )
 
