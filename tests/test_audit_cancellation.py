@@ -35,7 +35,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from conftest import KnownDefect, known_defect
+from conftest import known_defect
 
 import zotero_capture.capture as capture_mod
 import zotero_capture.cli as cli
@@ -258,15 +258,6 @@ def _slow_fetcher(fetched: list[str], deadline_s: float = 0.2) -> Callable[[str]
     return fetch
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason=(
-        "capture.py:441: a release_url that raises inside the except-BaseException "
-        "cleanup replaces the worker-deadline HookTerminated with an Exception, the "
-        "per-URL `except Exception` swallows it, and the run carries on past its deadline"
-    ),
-)
 def test_a_failed_release_does_not_swallow_the_worker_deadline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -290,9 +281,8 @@ def test_a_failed_release_does_not_swallow_the_worker_deadline(
     db = _fresh_db(tmp_path, "cut")
     fetched = []
     z = _FakeZotero()
-    with known_defect(pytest.fail.Exception):
-        with _real_deadline(), pytest.raises(cli.HookTerminated):
-            _capture(db, z, _slow_fetcher(fetched), TWO_URLS)
+    with _real_deadline(), pytest.raises(cli.HookTerminated):
+        _capture(db, z, _slow_fetcher(fetched), TWO_URLS)
     assert fetched == [URL_A]
     assert z.posted == []
 
@@ -300,15 +290,6 @@ def test_a_failed_release_does_not_swallow_the_worker_deadline(
 # --- an interrupt after the POST returned, before the key was recorded --------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason=(
-        "capture.py:460: an interrupt after post_webpage_item returned but before "
-        "set_zotero_key committed leaves the claim pending with no retry-queue entry, "
-        "so nothing settles it unless the URL is cited again"
-    ),
-)
 def test_an_interrupt_after_the_post_returned_still_queues_the_claim(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -334,8 +315,7 @@ def test_an_interrupt_after_the_post_returned_still_queues_the_claim(
     assert z.posted == [URL_A]
     row = lookup_url(db, URL_A)
     assert row is not None and row["zotero_key"] == "" and len(row["pending_key"]) == 8
-    with known_defect():
-        assert [e["url_canonical"] for e in retry_queue_entries(db)] == [URL_A]
+    assert [e["url_canonical"] for e in retry_queue_entries(db)] == [URL_A]
 
 
 # --- a timed-out Zotero write -------------------------------------------------
@@ -364,15 +344,6 @@ def _client(transport: httpx.BaseTransport | None = None, timeout: float = 5.0) 
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason=(
-        "capture.py:573: a timeout (httpx.TimeoutException) from add_tags on a known "
-        "item falls to `except Exception` as 'unexpected' and is not queued, while a "
-        "5xx ZoteroError on the same call is queued; the sighting is lost"
-    ),
-)
 def test_a_timed_out_tag_write_is_queued_like_a_failed_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -398,8 +369,7 @@ def test_a_timed_out_tag_write_is_queued_like_a_failed_one(
             result = _capture(db, z, lambda u: "T", f"see {URL_A}")
     assert [e.url for e in result.errors] == [URL_A]
     assert "timed out" in result.errors[0].message
-    with known_defect():
-        assert [e["url_canonical"] for e in retry_queue_entries(db)] == [URL_A]
+    assert [e["url_canonical"] for e in retry_queue_entries(db)] == [URL_A]
 
 
 # --- the operation journal ----------------------------------------------------

@@ -39,7 +39,6 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
-from conftest import KnownDefect, known_defect
 
 import zotero_capture.capture as capture_mod
 import zotero_capture.sqlite_cache as cache_mod
@@ -711,13 +710,6 @@ def test_one_failed_post_counts_one_retry_attempt(tmp_db):
     assert attempts == {OTHER: 1, URL: 1}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="capture.py:491-500 reads the claim then queues its tags; if the claim "
-    "holder completes and flushes in between, the deferred session's tags are "
-    "stranded in pending_tags and nothing applies or retries them",
-)
 def test_a_deferred_sighting_is_not_stranded_when_the_winner_finishes_first(tmp_path, monkeypatch):
     loser_tags = {"seen:2026-08-22", "context:c", "project:loser"}
     winner_key = "WNNRKEY2"
@@ -756,20 +748,12 @@ def test_a_deferred_sighting_is_not_stranded_when_the_winner_finishes_first(tmp_
     assert result.urls_deferred == [URL]
     applied = zotero.tags_on(winner_key) == loser_tags
     owed = [e["url_canonical"] for e in retry_queue_entries(db)] == [URL]
-    with known_defect():
-        assert applied or owed, (
-            f"the sighting was neither applied nor queued for retry; "
-            f"stranded in pending_tags: {peek_pending_tags(db, URL)}"
-        )
+    assert applied or owed, (
+        f"the sighting was neither applied nor queued for retry; "
+        f"stranded in pending_tags: {peek_pending_tags(db, URL)}"
+    )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="capture.py:460 set_zotero_key runs outside the try that queues an "
-    "issued POST, so a worker deadline landing there (e.g. while it waits on a "
-    "concurrent session's write lock) leaves an item behind a claim nothing revisits",
-)
 def test_a_deadline_after_the_post_returns_still_queues_the_url(tmp_path, monkeypatch):
     def deadline(*_a, **_k):
         raise HookTerminated("terminated by worker deadline 120s")
@@ -792,5 +776,59 @@ def test_a_deadline_after_the_post_returns_still_queues_the_url(tmp_path, monkey
     row = lookup_url(after, URL)
     assert zotero.posts == [row["pending_key"]] and zotero.posts[0] in zotero.items
     assert row["zotero_key"] == "", "the claim is left holding a created item"
-    with known_defect():
-        assert [e["url_canonical"] for e in retry_queue_entries(after)] == [URL]
+    assert [e["url_canonical"] for e in retry_queue_entries(after)] == [URL]
+
+
+def test_a_deferred_sighting_whose_claim_completed_is_owed_not_written(tmp_path, monkeypatch):
+    """A deferral means "this run did NOT write it", and drain leaves a deferred
+    entry queued on that word. So when the holder finished between the read and
+    the queueing, the deferred session writes nothing and owes the sighting to
+    the retry queue; the replay applies it and is a recovery."""
+    loser_tags = {"seen:2026-08-22", "context:c", "project:loser"}
+    winner_key = "WNNRKEY2"
+
+    def setup(name: str) -> tuple[Path, FakeZotero]:
+        db = tmp_path / name
+        init_db(db)
+        assert reserve_url(db, URL, TODAY, pending_key=winner_key, now=NOW)
+        return db, FakeZotero()
+
+    def replay(db: Path, zotero: FakeZotero):
+        return lambda entry: capture_message(
+            message=f"See {entry['url_canonical']}",
+            project_slug=entry["project"],
+            context=entry["context"],
+            today=date.fromisoformat(entry["seen_date"]),
+            db_path=db,
+            zotero=zotero,
+            title_fetcher=lambda _u: "T",
+            now=NOW,
+        )
+
+    # Positive control: a claim still in flight after the queueing owes nothing;
+    # the holder's own flush is what applies the sighting.
+    db, zotero = setup("ordered.db")
+    assert _capture(db, zotero, f"See {URL}", project="loser").urls_deferred == [URL]
+    assert retry_queue_entries(db) == []
+    assert zotero.tagged == []
+
+    db, zotero = setup("raced.db")
+    real_queue = capture_mod.queue_pending_tags
+
+    def queue_after_the_winner(db_path, url, tags):
+        zotero.items.add(winner_key)
+        assert set_zotero_key(db_path, url, winner_key, pending_key=winner_key)
+        _flush_pending(db_path, url, winner_key, zotero)
+        return real_queue(db_path, url, tags)
+
+    monkeypatch.setattr(capture_mod, "queue_pending_tags", queue_after_the_winner)
+    result = _capture(db, zotero, f"See {URL}", project="loser")
+    monkeypatch.setattr(capture_mod, "queue_pending_tags", real_queue)
+    assert (result.urls_deferred, result.urls_recurring, result.errors) == ([URL], 0, [])
+    assert zotero.tagged == [], "a deferred run wrote to Zotero"
+    assert [(e["url_canonical"], e["project"]) for e in retry_queue_entries(db)] == [(URL, "loser")]
+
+    drained = drain(db, replay=replay(db, zotero))
+    assert drained.recovered_urls == [URL]
+    assert zotero.tags_on(winner_key) == loser_tags
+    assert (retry_queue_entries(db), peek_pending_tags(db, URL)) == ([], [])

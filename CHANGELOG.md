@@ -99,6 +99,36 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### A timed-out Zotero write, or a deadline after the POST, was never retried
+
+Ten capture defects pinned by the audit suites, each reproduced as a strict
+xfail on master before anything was changed.
+
+- **A Zotero timeout lost the sighting.** Only a `ZoteroError` was queued for
+  the drain; a read timeout or reset connection on the same write (httpx lets
+  those through the client) was logged and dropped. It is now queued too, still
+  reported as `unexpected`.
+- **A deadline after the POST returned left an item nothing revisited.**
+  Recording the new key ran outside the handler that queues an issued POST, so
+  a worker deadline landing there left the claim holding a created item with no
+  retry entry. It is now inside that handler.
+- **A failed cleanup swallowed the worker deadline.** When releasing a claim
+  raised (a locked index) during the deadline's unwinding, its error replaced
+  the deadline and the run carried on past it. The cleanup's failure is now
+  logged and the deadline re-raised.
+- **A deferred sighting could be stranded.** A session that found the URL
+  claimed queued its tags after reading the claim; if the holder finished and
+  flushed in between, the tags sat in `pending_tags` for good. The session now
+  re-reads the claim after queueing and, when the item exists, owes the URL to
+  the retry queue; the drain's replay applies the tags. It writes nothing
+  itself, so a URL reported deferred is still one this run did not write.
+- **Timestamps read from the wrong clock.** Retry-queue failure times used the
+  clock at message start (so a failure could predate its own claim), and the
+  index identity's `bound_at` used the wall clock, ignoring a frozen `now`, and
+  was rewritten on every capture. Both now read the capture's clock, and
+  `bound_at` changes only when the binding does.
+- **`today=<datetime>` wrote timestamps as dates.** It is now a `TypeError`.
+
 ### Titles taken from the wrong thing, or not taken at all
 
 All reproduced on master by strict-xfail audit tests before anything changed.

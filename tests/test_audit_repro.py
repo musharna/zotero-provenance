@@ -29,7 +29,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from conftest import clean_env, known_defect, KnownDefect, PLUGIN_ROOT, SCRIPTS_DIR
+from conftest import clean_env, PLUGIN_ROOT, SCRIPTS_DIR
 
 import zotero_capture.capture as cap
 import zotero_capture.sqlite_cache as sqlite_cache
@@ -190,14 +190,6 @@ class _WallClock(datetime):
         return cls.reading
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason=(
-        "bind_identity stamps index_identity.bound_at from the wall clock, ignoring "
-        "capture_message's frozen `now`, and rewrites it on every capture"
-    ),
-)
 def test_identity_row_does_not_depend_on_the_wall_clock(tmp_path, monkeypatch):
     now = datetime(2026, 3, 4, 5, 6, 7, tzinfo=timezone.utc)
     monkeypatch.setattr(sqlite_cache, "datetime", _WallClock)
@@ -216,10 +208,36 @@ def test_identity_row_does_not_depend_on_the_wall_clock(tmp_path, monkeypatch):
         k: v for k, v in dumps[1].items() if k != "index_identity"
     }
     # The defect: same inputs, same frozen `now`, different bytes on disk.
-    with known_defect():
-        assert identity_rows[0] == identity_rows[1], (
-            f"bound_at followed the wall clock: {identity_rows[0][0][5]} vs {identity_rows[1][0][5]}"
-        )
+    assert identity_rows[0] == identity_rows[1], (
+        f"bound_at followed the wall clock: {identity_rows[0][0][5]} vs {identity_rows[1][0][5]}"
+    )
+
+
+def test_reopening_an_index_with_its_own_identity_keeps_when_it_was_bound(tmp_path):
+    """bound_at is when the binding was made, not when the index was last opened."""
+    first = datetime(2026, 3, 4, 5, 6, 7, tzinfo=timezone.utc)
+    later = first + timedelta(days=30)
+
+    def bound(db: Path) -> list:
+        [row] = _dump(db)["index_identity"]
+        return row[1:]
+
+    db = tmp_path / "index.db"
+    _capture(db, _fake_zotero(), now=first, today=date(2026, 3, 4), identity=IDENTITY)
+    assert bound(db) == [*IDENTITY.values(), first.isoformat()]
+    again = _capture(db, _fake_zotero(), now=later, today=date(2026, 4, 3), identity=IDENTITY)
+    assert (again.refused, again.urls_recurring) == (None, again.urls_seen)
+    assert bound(db) == [*IDENTITY.values(), first.isoformat()]
+
+    # Positive control: a binding that does change -- an empty index may
+    # rebind -- is written, and stamped with the clock of the run that made it.
+    empty = tmp_path / "empty.db"
+    moved = {**IDENTITY, "collection_key": "OTHRKEY2"}
+    _capture(
+        empty, _fake_zotero(), now=first, today=date(2026, 3, 4), identity=IDENTITY, message=""
+    )
+    _capture(empty, _fake_zotero(), now=later, today=date(2026, 4, 3), identity=moved, message="")
+    assert bound(empty) == [*moved.values(), later.isoformat()]
 
 
 # --- order of sightings ---------------------------------------------------------
@@ -323,14 +341,6 @@ def _post_fails_for_beta() -> MagicMock:
     return z
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason=(
-        "capture stamps retry_queue.first_failed/last_failed with the clock read at "
-        "message start, not at the failure, so a failure predates its own claim"
-    ),
-)
 def test_retry_queue_failure_time_is_read_when_the_failure_happens(tmp_path, monkeypatch):
     db, result, t0 = _ticking_capture(tmp_path, monkeypatch, _post_fails_for_beta())
     # Positive control: alpha landed, beta failed and was queued, and the
@@ -341,11 +351,10 @@ def test_retry_queue_failure_time_is_read_when_the_failure_happens(tmp_path, mon
     assert claim["claimed_at"] == (t0 + timedelta(seconds=100)).isoformat()
     (entry,) = retry_queue_entries(db)
     # The defect: the POST that failed went out after its claim was taken.
-    with known_defect():
-        assert entry["first_failed"] >= claim["claimed_at"], (
-            f"first_failed {entry['first_failed']} is earlier than the claim it failed "
-            f"under ({claim['claimed_at']})"
-        )
+    assert entry["first_failed"] >= claim["claimed_at"], (
+        f"first_failed {entry['first_failed']} is earlier than the claim it failed "
+        f"under ({claim['claimed_at']})"
+    )
 
 
 def test_one_failed_post_counts_one_attempt(tmp_path, monkeypatch):
@@ -359,6 +368,37 @@ def test_one_failed_post_counts_one_attempt(tmp_path, monkeypatch):
     # The defect: one failure, two attempts. RETRY_MAX_ATTEMPTS is 5, so the
     # drain abandons after three real tries, not five.
     assert entry["attempts"] == 1, f"one failure counted {entry['attempts']} attempts"
+
+
+def test_a_post_cut_off_by_the_deadline_is_queued_with_the_time_it_was_cut_off(
+    tmp_path, monkeypatch
+):
+    """The worker deadline is queued on its own path, not settle_failure's; it
+    reads the clock at the failure too."""
+    from zotero_capture.cli import HookTerminated
+
+    z = _fake_zotero()
+
+    def post(**kw):
+        if "beta.org" in kw["url_canonical"]:
+            raise HookTerminated("terminated by worker deadline 120s")
+        return kw["item_key"]
+
+    z.post_webpage_item.side_effect = post
+    with pytest.raises(HookTerminated):
+        _ticking_capture(tmp_path, monkeypatch, z)
+    db = tmp_path / "index.db"
+    # Positive control: alpha landed, and beta's claim read the clock after
+    # alpha's fetch, so a stamp from the message's start is strictly earlier.
+    assert lookup_url(db, "https://alpha.org/x")["zotero_key"]
+    claim = lookup_url(db, "https://beta.org/y")
+    assert claim["claimed_at"] == "2026-03-01T12:01:40+00:00"
+    (entry,) = retry_queue_entries(db)
+    assert entry["url_canonical"] == "https://beta.org/y"
+    assert entry["first_failed"] >= claim["claimed_at"], (
+        f"first_failed {entry['first_failed']} is earlier than the claim it failed "
+        f"under ({claim['claimed_at']})"
+    )
 
 
 # --- the operation journal, written by real processes ---------------------------
