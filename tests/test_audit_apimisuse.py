@@ -24,7 +24,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from conftest import KnownDefect, known_defect
+from conftest import known_defect
 
 from zotero_capture.capture import STALE_CLAIM_S, capture_message
 from zotero_capture.opjournal import OperationJournal, read_events, unfinished_operations

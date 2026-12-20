@@ -779,21 +779,40 @@ def test_a_deadline_after_the_post_returns_still_queues_the_url(tmp_path, monkey
     assert [e["url_canonical"] for e in retry_queue_entries(after)] == [URL]
 
 
-@pytest.mark.parametrize(
-    ("running_root", "incidents"),
-    [("/roots/old", []), ("/roots/new", [(URL, "stale")])],
-    ids=["healthy-root", "stale-root"],
-)
-def test_a_deferred_sighting_the_loser_flushes_is_journalled_first(
-    tmp_path, monkeypatch, running_root, incidents
-):
-    """When the claim holder finished first, the deferred session applies its
-    own sighting -- a write to Zotero, so a stale root journals it like any other."""
+def test_a_deferred_sighting_whose_claim_completed_is_owed_not_written(tmp_path, monkeypatch):
+    """A deferral means "this run did NOT write it", and drain leaves a deferred
+    entry queued on that word. So when the holder finished between the read and
+    the queueing, the deferred session writes nothing and owes the sighting to
+    the retry queue; the replay applies it and is a recovery."""
+    loser_tags = {"seen:2026-08-22", "context:c", "project:loser"}
     winner_key = "WNNRKEY2"
-    db = tmp_path / "raced.db"
-    init_db(db)
-    assert reserve_url(db, URL, TODAY, pending_key=winner_key, now=NOW)
-    zotero = FakeZotero()
+
+    def setup(name: str) -> tuple[Path, FakeZotero]:
+        db = tmp_path / name
+        init_db(db)
+        assert reserve_url(db, URL, TODAY, pending_key=winner_key, now=NOW)
+        return db, FakeZotero()
+
+    def replay(db: Path, zotero: FakeZotero):
+        return lambda entry: capture_message(
+            message=f"See {entry['url_canonical']}",
+            project_slug=entry["project"],
+            context=entry["context"],
+            today=date.fromisoformat(entry["seen_date"]),
+            db_path=db,
+            zotero=zotero,
+            title_fetcher=lambda _u: "T",
+            now=NOW,
+        )
+
+    # Positive control: a claim still in flight after the queueing owes nothing;
+    # the holder's own flush is what applies the sighting.
+    db, zotero = setup("ordered.db")
+    assert _capture(db, zotero, f"See {URL}", project="loser").urls_deferred == [URL]
+    assert retry_queue_entries(db) == []
+    assert zotero.tagged == []
+
+    db, zotero = setup("raced.db")
     real_queue = capture_mod.queue_pending_tags
 
     def queue_after_the_winner(db_path, url, tags):
@@ -803,21 +822,13 @@ def test_a_deferred_sighting_the_loser_flushes_is_journalled_first(
         return real_queue(db_path, url, tags)
 
     monkeypatch.setattr(capture_mod, "queue_pending_tags", queue_after_the_winner)
-    ledger = tmp_path / "health.db"
-    capture_message(
-        message=f"See {URL}",
-        project_slug="loser",
-        context="c",
-        today=TODAY,
-        db_path=db,
-        zotero=zotero,
-        title_fetcher=lambda _u: "T",
-        now=NOW,
-        incident_id="cap1",
-        running_root=running_root,
-        pinned_root="/roots/old",
-        ledger_path=ledger,
-    )
-    # Positive control: either way the sighting reached the item.
-    assert zotero.tags_on(winner_key) == {"seen:2026-08-22", "context:c", "project:loser"}
-    assert [(i["url"], i["kind"]) for i in open_incidents(ledger)] == incidents
+    result = _capture(db, zotero, f"See {URL}", project="loser")
+    monkeypatch.setattr(capture_mod, "queue_pending_tags", real_queue)
+    assert (result.urls_deferred, result.urls_recurring, result.errors) == ([URL], 0, [])
+    assert zotero.tagged == [], "a deferred run wrote to Zotero"
+    assert [(e["url_canonical"], e["project"]) for e in retry_queue_entries(db)] == [(URL, "loser")]
+
+    drained = drain(db, replay=replay(db, zotero))
+    assert drained.recovered_urls == [URL]
+    assert zotero.tags_on(winner_key) == loser_tags
+    assert (retry_queue_entries(db), peek_pending_tags(db, URL)) == ([], [])

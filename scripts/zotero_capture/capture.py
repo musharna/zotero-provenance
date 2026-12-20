@@ -455,11 +455,16 @@ def capture_message(
         # be cited AGAIN: an unissued claim is released so a later run can
         # retry, and an issued one is settled by _resolve_claim on the next
         # citation. A source cited once, which fails once, was simply lost.
-        #
-        # The queue stores the inputs, not the write. A drain replays the
-        # URL through this same function, so it inherits the reservation and
-        # the claim resolution that already exist to answer "did that POST
-        # commit?" -- re-posting blind is how duplicates are made.
+        owe(url, error)
+
+    def owe(url: str, error: str) -> None:
+        """Queue `url` for a drain to replay, and report a full queue.
+
+        The queue stores the inputs, not the write. A drain replays the URL
+        through this same function, so it inherits the reservation and the
+        claim resolution that already exist to answer "did that POST commit?"
+        -- re-posting blind is how duplicates are made.
+        """
         if not enqueue_retry(
             db_path,
             url_canonical=url,
@@ -651,18 +656,16 @@ def capture_message(
                 # between -- leaving these tags where nothing will look again.
                 # Read the claim once more now that they are queued: the holder
                 # sets its key BEFORE it flushes, so either it sees them, or
-                # this read sees its key and the flush falls to us.
-                key = (lookup_url(db_path, url) or {}).get("zotero_key") or ""
-                if key:
-                    _record_intent(
-                        ledger_path=ledger_path,
-                        incident_id=incident_id,
-                        url=url,
-                        running_root=running_root,
-                        pinned_root=observe_pin(),
-                        ts=today_iso,
-                    )
-                    _flush_pending(db_path, url, key, zotero)
+                # this read sees its key and the sighting is owed to a drain.
+                #
+                # Owed, not written here. `urls_deferred` means "this run did
+                # NOT write it", and drain reads a deferral as nothing written
+                # and leaves the entry queued; a deferral that had written
+                # behind that word would be counted as never having happened.
+                # The replay finds the completed row, takes the recurring path,
+                # and applies these queued tags along with its own.
+                if (lookup_url(db_path, url) or {}).get("zotero_key"):
+                    owe(url, "its claim completed while this sighting was queued")
                 continue
             # Peek, write, THEN clear. take_pending_tags() commits its DELETE
             # before add_tags is even called, so a transient Zotero error used

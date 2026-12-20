@@ -34,7 +34,6 @@ from pathlib import Path
 import httpx
 import pytest
 
-from conftest import KnownDefect, known_defect
 import zotero_capture.capture as cap
 import zotero_capture.cli as cli
 import zotero_capture.health_cli as health_cli

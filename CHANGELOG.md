@@ -119,7 +119,9 @@ xfail on master before anything was changed.
 - **A deferred sighting could be stranded.** A session that found the URL
   claimed queued its tags after reading the claim; if the holder finished and
   flushed in between, the tags sat in `pending_tags` for good. The session now
-  re-reads the claim after queueing and applies them itself when the item exists.
+  re-reads the claim after queueing and, when the item exists, owes the URL to
+  the retry queue; the drain's replay applies the tags. It writes nothing
+  itself, so a URL reported deferred is still one this run did not write.
 - **Timestamps read from the wrong clock.** Retry-queue failure times used the
   clock at message start (so a failure could predate its own claim), and the
   index identity's `bound_at` used the wall clock, ignoring a frozen `now`, and
