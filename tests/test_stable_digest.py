@@ -182,6 +182,27 @@ def test_a_page_that_mostly_disagrees_declines() -> None:
     assert stable_digest(_read(a), _read(b)) is None
 
 
+def test_a_repeated_unit_is_agreed_only_as_often_as_the_fewer_read_holds_it() -> None:
+    """Agreement is a multiset intersection, not a set one.
+
+    A table row one read renders three times and the other once is agreed ONCE:
+    the two extra copies are bytes the reads disagree on, so they stay out of
+    `covers_bytes`. Either argument order gives the same answer.
+    """
+    row = "<tr><td>a row the page repeats</td></tr>"
+    three = BODY[:1] + [row] * 3 + BODY[1:]
+    one = BODY[:1] + [row] + BODY[1:]
+    agreed = sum(len(x) for x in BODY) + len(row)
+    forward = stable_digest(_read(three), _read(one))
+    backward = stable_digest(_read(one), _read(three))
+    assert forward is not None and backward is not None
+    assert forward.covers_bytes == agreed
+    assert backward.covers_bytes == agreed
+    # Positive control: two reads that both hold three copies agree on all three.
+    same = stable_digest(_read(three), _read(three))
+    assert same is not None and same.covers_bytes == agreed + 2 * len(row)
+
+
 def test_unrecorded_units_never_produce_a_digest() -> None:
     """`units=None` means "we did not record them", not "there were none".
 

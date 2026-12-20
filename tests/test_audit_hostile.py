@@ -694,15 +694,7 @@ def test_a_dot_dot_cwd_is_named_after_the_repo_it_resolves_into(tmp_path):
     "func",
     [
         pytest.param(repo_slug, id="repo_slug"),
-        pytest.param(
-            parent_url,
-            id="parent_url",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="snapshot.parent_url calls urlsplit bare and raises on an unparseable authority",
-            ),
-        ),
+        pytest.param(parent_url, id="parent_url"),
     ],
 )
 @pytest.mark.parametrize("url", ["https://[::1", "https://[0]/a/b"], ids=["unbalanced", "not-ipv6"])

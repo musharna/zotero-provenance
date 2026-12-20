@@ -106,12 +106,6 @@ def _refused(call, *exc_types):
 # --- snapshot.stable_similarity: the exact/estimated switch at SKETCH_SIZE ----
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="stable_similarity sizes the bottom-k window by the SMALLER sketch, so a "
-    "128-value sketch against a 10-value subset of it scores 1.0 instead of 10/128",
-)
 def test_similarity_does_not_jump_when_the_stored_sketch_reaches_sketch_size():
     """One more chunk in the stored document must not turn 0.08 into 1.0.
 
@@ -275,12 +269,6 @@ def _snapshot_after_a_429(db: Path, sleep_s: float):
     return sleeps, fetched
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="_HostPacer.wait returns before stamping the host when the interval is 0, so "
-    "with sleep_s=0 the request right after a 429 goes out with no delay",
-)
 def test_a_429_delays_the_next_request_when_the_base_interval_is_zero(tmp_path):
     """sleep_s=0 is snapshot()'s default. `penalise` has a 1.0 s floor for exactly
     this case, but `wait` returned early for the 429'd request without stamping
@@ -299,12 +287,6 @@ def test_a_429_delays_the_next_request_when_the_base_interval_is_zero(tmp_path):
         assert sleeps == [1.0], f"after a 429 the next request waited {sleeps}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="a negative or NaN sleep_s disables 429 backoff: penalise floors the penalty "
-    "at sleep_s itself, so max(0, -1) and max(0, nan) both leave it at 0",
-)
 @pytest.mark.parametrize("sleep_s", [-1.0, math.nan], ids=["negative", "nan"])
 def test_a_429_is_never_ignored_whatever_the_base_interval(tmp_path, sleep_s):
     """`snapshot_pages.py --sleep -1` and `--sleep nan` both parse. Either the
