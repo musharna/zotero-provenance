@@ -36,7 +36,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from .health_ledger import count_open, open_incidents
+from .health_ledger import count_open, open_incidents, open_kinds
 
 REFUSAL_EVENTS = (
     "stale-root-refused",
@@ -365,7 +365,9 @@ def evaluate(
             shown = open_incidents(ledger_path, limit=5)
             ids = ", ".join(i["incident_id"] for i in shown)
             more = f" (+{total - len(shown)} more)" if total > len(shown) else ""
-            kinds = ", ".join(sorted({i["kind"] for i in shown}))
+            # Kinds of every open incident, not of the five listed by id: the
+            # count names them all, so the kinds must describe the same set.
+            kinds = ", ".join(open_kinds(ledger_path))
             warnings.append(
                 f"{total} open integrity incident(s) [{kinds}]: {ids}{more} — "
                 f"see --list-incidents, then --ack <id> once the rows are checked"

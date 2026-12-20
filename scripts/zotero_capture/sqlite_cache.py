@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import secrets
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -185,6 +185,11 @@ MIGRATIONS = (
     # digest of those bytes was ever kept, so their sketch is unrecoverable.
     "ALTER TABLE url_index ADD COLUMN content_sketch TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE url_index ADD COLUMN content_sketch_algo TEXT NOT NULL DEFAULT ''",
+    # The day a claim's last sighting is filed under: the local date its seen:
+    # tag carries, which `last_seen` (a UTC instant) cannot give back for an
+    # evening capture west of UTC. Empty means not recorded: rows written before
+    # this column existed have only the instant.
+    "ALTER TABLE claim_link ADD COLUMN last_seen_date TEXT NOT NULL DEFAULT ''",
 )
 
 # The alphabet the Zotero API accepts for an object key: base32 without the
@@ -496,6 +501,19 @@ def reserve_url(
     return cursor.rowcount == 1
 
 
+def tag_list(tags: Iterable[str]) -> list[str]:
+    """`tags` as a list of names, refusing a bare string.
+
+    A `str` is itself an iterable of strings, so every tag writer that took
+    "some iterable of names" read `"project:home"` as ten one-letter tags and
+    wrote them to the shared library without a sound. The writers that accept
+    tags call this before they iterate, so the refusal is stated once.
+    """
+    if isinstance(tags, (str, bytes)):
+        raise TypeError(f"tags must be a collection of tag names, not one {type(tags).__name__}")
+    return list(tags)
+
+
 def queue_pending_tags(db_path: Path, url_canonical: str, tags: list[str]) -> None:
     """Remember tags that could not be applied yet, so the sighting is not lost.
 
@@ -504,6 +522,7 @@ def queue_pending_tags(db_path: Path, url_canonical: str, tags: list[str]) -> No
     still in flight. Dropping it silently lost that occurrence for good if the
     URL was never cited again.
     """
+    tags = tag_list(tags)
     with closing(_connect(db_path)) as conn:
         conn.executemany(
             "INSERT OR IGNORE INTO pending_tags (url_canonical, tag) VALUES (?, ?)",

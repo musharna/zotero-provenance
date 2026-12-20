@@ -349,10 +349,15 @@ def test_processes_opening_a_fresh_index_together_all_see_the_full_schema(tmp_pa
     outcomes = _run_together(_first_open_worker, 8, str(db))
 
     assert outcomes == ["ok"] * 8
+    # Each migration names its table: "ALTER TABLE <table> ADD COLUMN <column> ...".
+    migrated = {(stmt.split()[2], stmt.split()[5]) for stmt in MIGRATIONS}
     with closing(sqlite3.connect(db)) as conn:
-        cols = {row[1] for row in conn.execute("PRAGMA table_info(url_index)")}
+        cols = {
+            (table, row[1])
+            for table in {t for t, _ in migrated}
+            for row in conn.execute(f"PRAGMA table_info({table})")
+        }
         rows = conn.execute("SELECT COUNT(*) FROM url_index").fetchone()[0]
-    migrated = {stmt.split("ADD COLUMN ")[1].split()[0] for stmt in MIGRATIONS}
     assert migrated <= cols, f"missing after a racing migration: {migrated - cols}"
     assert rows == 8, "every opener's own write landed"
 

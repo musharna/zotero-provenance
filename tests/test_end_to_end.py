@@ -64,7 +64,8 @@ class FakeZotero(BaseHTTPRequestHandler):
         body = self._body()
         type(self).requests.append(("POST", self.path, body))
         entry = body[0]
-        key = f"KEY{len(type(self).items) + 1}"
+        # Zotero stores the item under the key the client chose and posted.
+        key = entry["key"]
         type(self).items[key] = {
             "key": key,
             "version": 1,

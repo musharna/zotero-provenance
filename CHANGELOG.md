@@ -127,6 +127,302 @@ xfail on master before anything was changed.
   `bound_at` changes only when the binding does.
 - **`today=<datetime>` wrote timestamps as dates.** It is now a `TypeError`.
 
+### Titles taken from the wrong thing, or not taken at all
+
+All reproduced on master by strict-xfail audit tests before anything changed.
+
+- **A GitHub deep link was titled as its repository.** An issue, a pull request
+  or a file was resolved through `/repos/{owner}/{repo}`, so two issues of one
+  repo became the same title. Only a repository root is asked about now (the
+  same `repo_slug` the visibility check uses); deep links get their own page's
+  title.
+- **`https://github.com/../user` sent `GITHUB_TOKEN` to `api.github.com/user`.**
+  The unvalidated `..` collapsed `/repos/` out of the API path. A path that
+  names no repository is not sent to the API at all.
+- **A whitespace-only `GITHUB_TOKEN` was sent as `Bearer   `**, which GitHub
+  answers 401. Blank is now no token, as it already was for the visibility check.
+- **A GitHub answer whose `full_name` was not a string crashed the capture of
+  that URL**, and a non-string `description` was written into the title as its
+  Python repr. Neither is taken now.
+- **Identifier APIs were read without a limit.** The DOI, arXiv, PubMed and
+  GitHub answers were buffered whole; they now stop at the 256 KiB a page read
+  stops at, and an answer larger than that falls back to the page.
+- **Old-style arXiv ids (`hep-th/9711200`, `math.GT/0309136`) were never
+  resolved** and fell through to the scrape arXiv refuses.
+- **An inline SVG's `<title>`, an icon label, became the page's title** on a page
+  with no HTML title of its own. `<svg>` and `<math>` titles are no longer the
+  document's.
+- **A charset declared only in the HTTP `Content-Type` header was ignored**, so a
+  KOI8-R, Windows-1251, Shift_JIS, ISO-8859-7 or EUC-KR title with no
+  `<meta charset>` was stored as Latin mojibake. The header's charset is tried
+  first.
+- **Half of a surrogate pair in a CSL-JSON title stopped the item POST**: the
+  title could not be UTF-8 encoded, so nothing was sent. It is now replaced by
+  U+FFFD and the item is filed.
+
+### `drain_queue.py`: a cut-short pass lost its failure counts, and a dry run said it removed entries
+
+Both reproduced on master by the strict xfails that pinned them.
+
+- **Ctrl-C lost the attempts already spent.** The drain counted a failed
+  replay's attempt only after the whole pass, so an interrupt on a later entry
+  discarded the count for every entry that had already failed, and a drain that
+  was always cut short never brought anything to `RETRY_MAX_ATTEMPTS`. Each
+  failed attempt is now counted as soon as its replay is judged.
+- **`--dry-run` said abandoned entries "are no longer queued".** A dry run
+  removes nothing, but the report printed the post-removal sentence whenever an
+  entry was due to be abandoned. A dry run now says which entries a real drain
+  would remove, and that nothing was removed.
+
+### A deeply nested installed `plugin.json` lost the message being captured
+
+The stale-root guard reads the installed manifest's version and treats an
+unreadable manifest as UNKNOWN, which does not refuse. It caught `OSError` and
+`ValueError` only, but `json.loads` raises `RecursionError` on nesting past the
+interpreter's limit, so a manifest of a million `[` raised out of
+`capture_message` and the message was never captured. That manifest now reads
+as UNKNOWN like any other unreadable one, and capture proceeds.
+
+### The health check said a killed run had "last touched None"
+
+A run killed before its first step (a prune stopped during its collection walk)
+has no step to name, and the health warning printed the missing target as
+`last touched None`, which reads as a row to go and check. Reproduced on 0.66.0
+from a journal holding only a `start` record. The warning now gives the step
+count alone when no target was recorded.
+
+### The health warning named only the kinds of the first five open incidents
+
+The SessionStart warning states the total of open integrity incidents, lists
+the oldest five by id, and names their kinds in brackets. The kinds were taken
+from those five rows only, so five old `stale` incidents and one newer
+`unverified` one read as "6 open integrity incident(s) [stale]": the kind most
+in need of a look went unnamed. The kinds now come from every open incident
+(`health_ledger.open_kinds`, one `SELECT DISTINCT`), the same set the count
+describes; the five ids shown are unchanged.
+
+### A non-ASCII install path left the pinned root unknown under an ASCII locale
+
+`resolve_pinned` read `installed_plugins.json` with the locale's codec and named
+each `installPath` with the locale's filesystem codec. Claude Code writes both
+as UTF-8, so under `LANG=C` a plugin installed below a directory such as `café`
+resolved to nothing: `installed_version()` came back empty and the stale-root
+guard reported UNKNOWN. Reproduced in a child process forced to an ASCII locale.
+The registry is now read as UTF-8 and each path is named by its UTF-8 bytes,
+the bytes the shell trampoline's `jq -r` hands to `cd`.
+
+### `show_claims.py` dated an evening claim a day late
+
+A claim's line showed the UTC date of its last sighting, while the `seen:` tag
+and accessDate of the same capture carry the local date, so an evening capture
+west of UTC was listed under the next day. The claim index now stores the day a
+sighting is filed under (a new `claim_link.last_seen_date` column, added by
+migration) and lists that. Rows written before this keep showing the date they
+always did: their local day was never recorded.
+
+### `search_claims` let a negative limit through as "no limit"
+
+It handed the limit to SQLite, which reads `LIMIT -1` as unbounded, where every
+other listing in the index refuses a negative limit with `ValueError`. It now
+follows the same rule; `limit=None` asks for every match. `show_claims.py
+--limit -1` still lists every match.
+
+### The project slug could be `..`, or ignore the HOME it was handed
+
+Both reproduced on 0.66.0 before anything was changed.
+
+- **A cwd spelled with `..` was tagged `project:..`.** The git-root probe asks
+  the filesystem, which resolves `repo/sub/..` to `repo`, but the root's name
+  was read from the path as written. The cwd is now made absolute and
+  normalised first, so `--cwd repo/sub/../x` (or a relative `../x`) is tagged
+  after the repository it lies in.
+- **`~` in `ZOTERO_CAPTURE_PROJECT_ROOTS` meant the process HOME.**
+  `derive_slug(env=...)` took HOME from the mapping for the HOME root but
+  expanded `~/code` with the process HOME. `~` now expands with the mapping's
+  HOME; with no HOME in the mapping it is left unexpanded.
+
+### Eight maintenance scripts answered a missing configuration with a traceback; verify_dois.py dropped a DOI on `--limit -1`
+
+`verify_dois.py`, `drain_queue.py`, `verify_index.py`, `retire_rows.py`,
+`repair_urls.py`, `snapshot_pages.py`, `backfill_titles.py` and
+`corroborate_github.py` let `ConfigError` escape `main()`, so an unconfigured
+install got a Python traceback. Each now prints the missing variables as one
+message and exits 1, as `source_delta.py` and `show_claims.py` already did.
+`verify_dois.py --limit -1` was accepted and checked every DOI but the last
+(`list[:-1]`), so one source went unchecked and the run still looked clean; it
+is now a usage error (exit 2). `verify_dois.py` on a fresh install, before any
+capture, raised `sqlite3.OperationalError`; a missing index now reports zero
+rows, and the check does not create one.
+
+### `/source-delta` bucketed items by sightings outside its own window
+
+`--since` chose which items the report listed and which runs its header
+counted, but each item's bucket and details still read every `seen:` tag. In a
+30-day report, an item first seen today was called Persisting because of a
+2020 sighting, and its details quoted that sighting. Bucketing and the per-item
+history now count only sightings inside the window, as the header already did.
+A `--since` that reaches back past year 1 (`999999999d`, or 5,000 digits) and a
+`--run-started` that is not an ISO date each printed a traceback. They now get a
+one-line usage error naming the flag (exit 1, and argparse's exit 2,
+respectively).
+
+### A claim stamped without a timezone, or by a clock running ahead, never settled
+
+`_resolve_claim` subtracted a claim's stored `claimed_at` from the run's clock
+without placing both on one timeline. `reserve_url` stores whatever `now` it is
+handed, so a naive clock left a naive stamp, and every later capture of that URL
+failed `unexpected` ("can't subtract offset-naive and offset-aware datetimes")
+with the claim never released. And the freshness test was one-sided: a stamp a
+year ahead had negative age, so it counted as another session's POST still in
+flight, and every sighting of the URL was deferred until the wall clock caught
+up. Both stamps are now read as UTC instants (a naive one is UTC, which is what
+every writer in this package stamps), and a claim is held as in flight only
+while its stamp is within `STALE_CLAIM_S` of now in EITHER direction; past that
+it is questioned against Zotero like any abandoned claim.
+
+### The operations journal hid some interrupted runs, and the health check read all of it
+
+All three reproduced on master before anything was changed.
+
+- **A journal object used for a second run gave both runs one `op_id`.** The
+  first run's end record then closed the second too, so a second run killed
+  part-way read as finished and the health check never reported it. Each entry
+  now mints its own `op_id`. Journals already on disk that reuse an id are read
+  the same way: a new start record begins a new run.
+- **`step()` and `outcome()` worked on a journal that was never entered.** A
+  `prune` or `repair` handed one wrote steps with no start record, so if the pass
+  was killed nothing reported it. Both now raise `RuntimeError` outside a run,
+  before anything is trashed or rewritten. Entering a journal that is already
+  open raises too.
+- **The health check read the whole journal into memory.** The journal is never
+  rotated, so the memory needed grew with every run ever made: 54 MB for a 5 MB
+  journal. It is now read one line at a time, and only the runs still open are
+  kept.
+
+### The capture CLI: four boundary defects, all reproduced on master first
+
+- **A refusal written after a torn log line was never reported.** A writer
+  killed mid-append leaves `capture.log` ending without a newline; the next
+  record (a `configuration-error`, say) was appended onto the fragment, the
+  merged line parsed as nothing, and health said "no readable records" instead
+  of naming the refusal. Both log writers now start a new line first when the
+  file does not end in one.
+- **Under a non-UTF-8 locale, non-ASCII text from the hook was mis-decoded.**
+  The hooks write UTF-8 whatever the locale, but the CLI read stdin and `--cwd`
+  with the locale's codec. Under `LC_ALL=C` an em dash in a message lost its
+  claim link and a project directory named `café` was never captured; under
+  latin1 both were stored as mojibake (`cafÃ©`). stdin is now read as UTF-8, and
+  the project slug is recovered as the UTF-8 the hook passed.
+- **`/triage` cut off by its timeout reported success.** A SIGTERM during
+  `--triage` exited 0 though the tag was never added; it now exits 1, like any
+  other triage failure.
+- **Every cited URL built its own HTTP client.** One capture now shares one
+  title-fetch client across its URLs (built only when a title is fetched), so
+  three links to one host cost one connection pool, not three.
+
+### The Zotero client: tags spelled out letter by letter, tag types lost, a foreign key trusted
+
+All four reproduced as strict-xfail tests on master before anything was changed.
+
+- **One tag passed as a string was written one character per tag.** A `str` is
+  itself a list of strings, so `add_tags(key, "project:home")`,
+  `post_webpage_item(tags="...")` and `queue_pending_tags(db, url, "...")` wrote
+  `p`, `r`, `o`, ... to the shared library. All three now raise `TypeError` on a
+  `str` or `bytes`. No caller in this repo passed one.
+- **Adding a tag turned every automatic tag on the item into a manual one.** The
+  PATCH replaces the whole tag array and rebuilt each tag as `{"tag": name}`, so
+  Zotero stored the missing `type` as 0. Kept tags are now written back as read.
+- **The key a POST response named was stored as the item's key.** The client
+  chooses the key and Zotero creates the item under it, but the response's key
+  was returned unchecked, so a response naming `../collections/X` or another
+  item became the index row's `zotero_key`. A key other than the one posted is
+  now a `ZoteroError`.
+- **`ZOTERO_API_BASE=` (set but empty) broke every request** with
+  `httpx.UnsupportedProtocol`. Empty now means unset, so the default is used.
+
+### The hooks' dependency check passed a missing defusedxml and an absent interpreter
+
+`zp_check_deps` probed five modules; `title_fetcher` imports a sixth,
+`defusedxml`, at module scope, and the README's install line left it out too.
+Following the README gave an interpreter the check passed and the capture
+could not start on: every cited URL logged a raw `ImportError` traceback, the
+failure the check exists to turn into a sentence. The check also read only
+the probe's output, so an interpreter that could not run at all printed
+nothing and passed as "nothing missing"; the hook then logged one undated
+`timeout: failed to run command` line that health cannot place in time. Both
+now leave a dated `missing-dependencies` record, and the README's pip line
+installs all six packages.
+
+### A token in a cited URL reached the synced library, and six other URL misreadings
+
+Each reproduced on master as a strict xfail before anything was changed.
+
+- **Userinfo was kept.** `git remote -v` prints
+  `https://x-access-token:<token>@github.com/...`; canonicalisation rebuilt the
+  `user:password@`, so the token became the Zotero item's `url` and the index
+  key. Userinfo is now dropped: it names who asked, not what was cited.
+- **Port 0 was dropped** (`if parts.port:`), storing the default port instead.
+- **Only a fixed list of `utm_` fields was stripped**, so GA4's
+  `utm_source_platform` and kin split one source into several items. Every
+  `utm_*` field is stripped, as the design says.
+- **`&sol;` and `&num;` were decoded** in prose, link destinations and anchor
+  hrefs, storing `/a/b` for `/a&sol;b`. A reference that spells a URL delimiter
+  is now kept as written everywhere; `&amp;` and non-delimiters still decode.
+- **Emphasis inside a bare URL cut it short**: `…/email/__init__.py` was stored
+  as `…/email`, a real directory nobody cited. Emphasis that a URL would end on
+  (`**https://…**`) is still markdown's.
+- **A list nested 10 deep, or a 20-deep blockquote, dropped every citation after
+  it**: markdown-it skips the rest of the document at its nesting bound. The
+  bound is now 100 (markdown-it's own default) instead of the commonmark
+  preset's 20.
+
+### `snapshot`/`verify`: a 429 at `--sleep 0` was not waited out, and four more
+
+All five reproduced on master as strict-xfail tests before anything was changed.
+
+- **The request right after a 429 went out at once at `--sleep 0`.** The pacer
+  recorded no request time while the interval was 0, so the penalty a 429 (or
+  its `Retry-After`) set had nothing to be measured from. Every request is now
+  timed, and the next one waits the penalty.
+- **A negative or NaN `sleep_s` cancelled 429 backoff.** `snapshot()` and
+  `verify()` now refuse it with `ValueError` before fetching anything, as
+  `backfill` and `prune` already did; the CLI already refused it.
+- **A page of repeated chunks stalled `verify` quadratically.** Two reads of a
+  zero-filled body or a table of identical rows were aligned with difflib, whose
+  work grows with the square of a repeated unit's count. The agreed set is now a
+  multiset intersection, linear in the chunks; the stored sketch was already
+  order-free, so only `covers_bytes` can differ, and only upward for a page whose
+  content moved between two reads.
+- **A short fresh sketch against a full stored one scored 1.0.** The bottom-k
+  window took k from the smaller sketch, so a document that kept 10 of its 128+
+  chunks read `stable_unchanged`. k is now the sketch size: 10/128 here.
+- **`parent_url` raised on an unparseable authority** (`https://[::1`) instead
+  of answering None. The snapshot report also printed "of those partial" under
+  `unreachable`; it counts hashed rows and now sits under `hashed`.
+
+### Configuration: a CRLF secrets file, a custom secrets path and the state dir
+
+All five reproduced on master as strict-xfail tests before anything changed.
+
+- **A secrets file saved with CRLF line endings broke every capture.** The hooks
+  `source` it, so each value arrives ending in a carriage return. `load_config`
+  checked only that the value was non-empty, so the first thing to notice was
+  httpx, refusing the URL with `InvalidURL` on every capture. A required value
+  holding whitespace or a control character is now a `ConfigError` that names
+  the variable (never its value) and says to re-save the file with LF endings.
+- **The missing-credentials message named a file nothing read.** It always
+  pointed to `~/.config/zotero-provenance/secrets.env`, even when
+  `ZOTERO_SECRETS_FILE` sent the hooks to another file. It now names the file
+  the hooks actually source.
+- **`~` in `ZOTERO_CAPTURE_STATE_DIR` or `XDG_STATE_HOME` was expanded with the
+  process `HOME`**, not the `HOME` of the environment `load_config` was handed.
+- **An empty `HOME` gave a state dir relative to the working directory**
+  (`.local/state/zotero-provenance`), while the hooks wrote their log under
+  `/.local/state/zotero-provenance`. The two now agree.
+- **A relative `XDG_STATE_HOME` was used as-is**, so the dedup index and log
+  moved with the hook's working directory. The XDG spec says to ignore it, and
+  the default under `HOME` is now used instead.
+
 ### A bare URL over 10,000 characters was filed as a prefix of itself
 
 linkify-it-py 2.2.1 bounds each match at 10,000 characters past the scheme, and

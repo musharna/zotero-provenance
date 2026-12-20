@@ -34,7 +34,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from conftest import KnownDefect, clean_env, known_defect
+from conftest import clean_env, known_defect
 from zotero_capture.capture import STALE_CLAIM_S, capture_message
 from zotero_capture.claims import claims_for_url, format_claims
 from zotero_capture.delta import seen_dates
@@ -238,12 +238,6 @@ EM_DASH_MESSAGE = "The survey — see https://fixturehost.org/a for the method."
 
 @LINUX_ONLY
 @pytest.mark.parametrize("mode", _mode_params())
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="cli.py:470/361 decodes the hook's UTF-8 stdin with the locale codec: "
-    "under a non-UTF-8 locale a non-ASCII message loses or garbles its claim link",
-)
 def test_stdin_message_keeps_its_claim_under_a_non_utf8_locale(tmp_path, mode, request):
     args = ["--project", "proj", "--message-from-stdin"]
     stdin = EM_DASH_MESSAGE.encode("utf-8")
@@ -266,13 +260,6 @@ def test_stdin_message_keeps_its_claim_under_a_non_utf8_locale(tmp_path, mode, r
 
 @LINUX_ONLY
 @pytest.mark.parametrize("mode", _mode_params())
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="cli.py:495 derives the project slug from --cwd as decoded by the locale: "
-    "a non-ASCII project directory under a non-UTF-8 locale is never captured (ascii) "
-    "or is tagged with a mojibake project name (latin1)",
-)
 def test_non_ascii_project_directory_is_tagged_by_its_name_under_a_non_utf8_locale(
     tmp_path, mode, request
 ):
@@ -315,13 +302,6 @@ print(json.dumps({
 
 
 @LINUX_ONLY
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="registry.py:86 reads installed_plugins.json with the locale codec: under an "
-    "ASCII locale a non-ASCII install path makes resolve_pinned return (None, None), "
-    "so installed_version() is '' and the stale-root guard reports UNKNOWN",
-)
 def test_registry_with_a_non_ascii_install_path_resolves_under_an_ascii_locale(tmp_path):
     def run(mode: str) -> dict:
         state = tmp_path / mode
@@ -574,13 +554,6 @@ def _posted_urls(z: MagicMock) -> list[str]:
     return [c.kwargs["url_canonical"] for c in z.post_webpage_item.call_args_list]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="capture.py:158 catches only ValueError, so a naive claimed_at (which "
-    "sqlite_cache.reserve_url:479 stores unchanged from a naive `now`) raises TypeError "
-    "and the URL fails as 'unexpected' on every capture, never recovered",
-)
 def test_a_naive_claim_stamp_is_judged_like_an_aware_one(tmp_db):
     init_db(tmp_db)
     aware_url = "https://fixturehost.org/aware"
@@ -665,13 +638,6 @@ def test_claim_age_is_absolute_across_writer_offsets(tmp_db):
     assert lookup_url(tmp_db, fresh_url)["pending_key"] == "DDDD2345"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="claims.py:164 shows the UTC date of a claim's last_seen, while the Zotero "
-    "seen: tag and accessDate use the local date: an evening capture west of UTC is "
-    "listed under the next day",
-)
 def test_claim_listing_dates_a_sighting_on_the_same_day_as_its_seen_tag(tmp_db):
     init_db(tmp_db)
     # One instant, as cli.main sees it at 20:30 in New York in December:

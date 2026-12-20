@@ -34,7 +34,7 @@ from urllib.parse import quote
 from markdown_it.common.entities import entities as _MD_ENTITIES
 from markdown_it.common.utils import isValidEntityCode, unescapeAll
 
-from .sqlite_cache import _connect
+from .sqlite_cache import _connect, _limit_clause
 
 # Long enough for a real sentence, short enough that the index does not become a
 # copy of the conversation. Truncation is marked, so a reader can see that what
@@ -292,6 +292,7 @@ def record_claim(
     context: str,
     origin: str,
     now: str,
+    seen_date: str = "",
 ) -> bool:
     """Store one claim link. Returns False if it was refused at the cap.
 
@@ -299,6 +300,11 @@ def record_claim(
     links: `times_seen` counts, and `last_seen` moves -- forward only. Sessions
     read their clocks before they write, so an earlier sighting can land later;
     it widens `first_seen` back instead of moving `last_seen` back.
+
+    `now` is an instant (capture's clock is UTC); `seen_date` is the DAY the
+    sighting is filed under, the same date its `seen:` tag and accessDate carry.
+    They differ for an evening capture west of UTC, so the day is stored rather
+    than read off the instant, and moves with `last_seen`. "" records no day.
 
     The cap check and the write are ONE statement. A write statement takes
     SQLite's write lock before it reads, so two sessions cannot both see room
@@ -310,13 +316,17 @@ def record_claim(
         cursor = conn.execute(
             """
             INSERT INTO claim_link (url_canonical, claim, project, context,
-                                    origin, first_seen, last_seen, times_seen)
-            SELECT ?, ?, ?, ?, ?, ?, ?, 1
+                                    origin, first_seen, last_seen, times_seen,
+                                    last_seen_date)
+            SELECT ?, ?, ?, ?, ?, ?, ?, 1, ?
             WHERE EXISTS (SELECT 1 FROM claim_link WHERE url_canonical = ? AND claim = ?)
                OR (SELECT COUNT(*) FROM claim_link WHERE url_canonical = ?) < ?
             ON CONFLICT(url_canonical, claim) DO UPDATE SET
                 first_seen = MIN(first_seen, excluded.first_seen),
                 last_seen  = MAX(last_seen, excluded.last_seen),
+                last_seen_date = CASE WHEN excluded.last_seen >= last_seen
+                                      THEN excluded.last_seen_date
+                                      ELSE last_seen_date END,
                 times_seen = times_seen + 1
             """,
             (
@@ -327,6 +337,7 @@ def record_claim(
                 origin,
                 now,
                 now,
+                seen_date,
                 url_canonical,
                 claim,
                 url_canonical,
@@ -346,23 +357,23 @@ def claims_for_url(db_path: Path, url_canonical: str) -> list[sqlite3.Row]:
         )
 
 
-def search_claims(db_path: Path, term: str, *, limit: int = 50) -> list[sqlite3.Row]:
+def search_claims(db_path: Path, term: str, *, limit: int | None = 50) -> list[sqlite3.Row]:
     """Claims whose text or URL contains `term`. The point of storing them.
 
     A substring, not a pattern: `%` and `_` in `term` match only themselves.
-    ASCII letters match either case, as LIKE does.
+    ASCII letters match either case, as LIKE does. `limit=None` is every match;
+    a negative limit is refused, by the rule every LIMIT in the index follows.
     """
     escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     pattern = f"%{escaped}%"
+    sql = (
+        "SELECT * FROM claim_link"
+        " WHERE claim LIKE ? ESCAPE '\\' OR url_canonical LIKE ? ESCAPE '\\'"
+        " ORDER BY last_seen DESC"
+    )
+    sql += _limit_clause(limit)
     with closing(_connect(db_path)) as conn:
-        return list(
-            conn.execute(
-                "SELECT * FROM claim_link"
-                " WHERE claim LIKE ? ESCAPE '\\' OR url_canonical LIKE ? ESCAPE '\\'"
-                " ORDER BY last_seen DESC LIMIT ?",
-                (pattern, pattern, limit),
-            )
-        )
+        return list(conn.execute(sql, (pattern, pattern)))
 
 
 def claim_counts(db_path: Path) -> tuple[int, int]:
@@ -395,12 +406,16 @@ def _shown(text: str) -> str:
 
 
 def format_claims(rows: list[sqlite3.Row], *, show_url: bool = True) -> list[str]:
-    """Rows as terminal lines. Stored text is shown with controls escaped."""
+    """Rows as terminal lines. Stored text is shown with controls escaped.
+
+    A row is dated by the day its last sighting was filed under. A row written
+    before that day was stored has only the instant, and shows its date.
+    """
     lines: list[str] = []
     for row in rows:
         if show_url:
             lines.append(_shown(row["url_canonical"]))
-        seen = f"{row['last_seen'][:10]}"
+        seen = row["last_seen_date"] or row["last_seen"][:10]
         if row["times_seen"] > 1:
             seen += f" (x{row['times_seen']})"
         lines.append(_shown(f"  {seen}  [{row['project']}] {row['claim']}"))

@@ -27,7 +27,7 @@ from datetime import date, datetime, timedelta, timezone
 import httpx
 import pytest
 
-from conftest import KnownDefect, known_defect
+from conftest import known_defect
 
 from zotero_capture import capture, cli, health, health_cli, title_fetcher
 from zotero_capture.doi_gate import _count
@@ -155,12 +155,19 @@ def test_similarity_samples_both_full_sketches_at_the_same_points() -> None:
     assert stable_similarity(a, a) == 1.0
 
 
-def test_similarity_window_shrinks_to_the_smaller_complete_sketch() -> None:
-    """k = min(128, |A|, |B|): a full sketch against a 3-value one compares 3."""
+def test_similarity_window_stays_sketch_size_against_a_smaller_complete_sketch() -> None:
+    """k = 128 even when one sketch holds 3 values: a full sketch against a 3-value one.
+
+    This pinned k = min(128, |A|, |B|) and 2/3 until the fix wave of
+    2026-12-19, which is the defect test_audit_boundary_values.py
+    `test_similarity_does_not_jump_when_the_stored_sketch_reaches_sketch_size`
+    documents: B is the whole set {0, 2, 10000} and A holds at least 128
+    values, so the true Jaccard is at most 3/128, and 2/3 overclaimed it 40-fold.
+    """
     a = _sketch(range(0, SKETCH_SIZE))
     b = _sketch({0, 2, 10_000})
-    # Window = the 3 smallest of the union = {0, 1, 2}; 0 and 2 are in both.
-    assert stable_similarity(a, b) == 2 / 3
+    # Window = the 128 smallest of the union = 0..127; 0 and 2 are in both.
+    assert stable_similarity(a, b) == 2 / SKETCH_SIZE
 
 
 def test_similarity_of_unreadable_or_empty_sketches() -> None:
@@ -385,11 +392,6 @@ def test_the_wait_is_the_interval_minus_time_already_spent() -> None:
     assert slept == [1.5]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="with --sleep 0 the request right after a 429 ignores Retry-After entirely",
-)
 def test_retry_after_is_honoured_on_the_next_request_even_with_no_base_interval() -> None:
     """snapshot.py:951-952. `wait` returns before stamping when the interval is
     0, which it is for every host before its first 429 when `sleep_s` is 0 (the
@@ -630,11 +632,6 @@ class _Exists:
         return self.answer
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="a claim stamped in the future has negative age and is held live until then",
-)
 def test_a_claim_dated_a_year_ahead_is_not_held_as_live_for_a_year(tmp_path) -> None:
     """capture.py:158-161. `age = now - claimed_at` is negative for a claim
     stamped by a clock that was ahead, and `age < STALE_CLAIM_S` holds it as
@@ -672,6 +669,53 @@ def test_a_claim_dated_a_year_ahead_is_not_held_as_live_for_a_year(tmp_path) -> 
     )
     with known_defect():
         assert stub.asked == ["ABCD2347"], "a claim a year in the future was trusted as in flight"
+
+
+def test_a_claim_moments_from_now_is_left_alone_whichever_way_it_is_stamped(
+    tmp_path, monkeypatch
+) -> None:
+    """The other edge of the window. A claim taken after a frozen `now` reads
+    slightly ahead, and a naive stamp is UTC by this package's own clock, not
+    by whatever local zone the judging process runs in. Either one questioned
+    is another session's POST in flight released under it."""
+    import time as _time
+
+    db = tmp_path / "idx.db"
+    init_db(db)
+    real_now = datetime.now(timezone.utc)
+
+    # Positive control: past the window on either side, the claim is questioned.
+    for i, offset in enumerate((-capture.STALE_CLAIM_S - 1, capture.STALE_CLAIM_S + 1)):
+        url = f"https://a.test/edge{i}"
+        stamp = real_now + timedelta(seconds=offset)
+        assert reserve_url(db, url, date.today(), pending_key=f"EDGE234{i}", now=stamp)
+        stub = _Exists(False)
+        row = lookup_url(db, url)
+        assert capture._resolve_claim(row, url=url, db_path=db, zotero=stub, now=real_now) is None
+        assert stub.asked == [f"EDGE234{i}"]
+
+    ahead_url = "https://a.test/ahead"
+    ahead = real_now + timedelta(seconds=capture.STALE_CLAIM_S - 1)
+    assert reserve_url(db, ahead_url, date.today(), pending_key="ABCD2348", now=ahead)
+    stub = _Exists(False)
+    row = lookup_url(db, ahead_url)
+    assert capture._resolve_claim(row, url=ahead_url, db_path=db, zotero=stub, now=real_now) == row
+    assert stub.asked == []
+
+    naive_url = "https://a.test/naive"
+    naive = (real_now - timedelta(seconds=60)).replace(tzinfo=None)
+    assert reserve_url(db, naive_url, date.today(), pending_key="ABCD2349", now=naive)
+    row = lookup_url(db, naive_url)
+    try:
+        monkeypatch.setenv("TZ", "Etc/GMT+12")  # UTC-12: a local reading is 12 h off
+        _time.tzset()
+        stub = _Exists(False)
+        verdict = capture._resolve_claim(row, url=naive_url, db_path=db, zotero=stub, now=real_now)
+    finally:
+        monkeypatch.undo()
+        _time.tzset()
+    assert verdict == row
+    assert stub.asked == []
 
 
 # --- small exact conversions --------------------------------------------------

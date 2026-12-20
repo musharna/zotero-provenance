@@ -186,7 +186,10 @@ def _a_report_never_cites_and_lists_every_bucketed_item_once(seed: int) -> None:
     assert report.startswith(NO_CAPTURE_MARKER), seed
     assert extract_urls(report) == [], seed
 
-    expected = [_expected_bucket(t, False) for t in truths]
+    # Only sightings inside the window are part of the report: the header's
+    # count below, and every item's bucket.
+    cutoff = RUN - timedelta(days=min(since, (RUN - date.min).days))
+    expected = [_expected_bucket({d for d in t if d >= cutoff}, False) for t in truths]
     bucketed = sum(b is not None for b in expected)
     # Split on "\n" only: str.splitlines also splits on U+2028, which markdown
     # does not, and a title may hold one.
@@ -203,7 +206,6 @@ def _a_report_never_cites_and_lists_every_bucketed_item_once(seed: int) -> None:
             assert re.sub(r"\r\n|\r|\n", " ", url) in shown, (seed, url)
 
     # The header counts distinct prior runs inside the window only.
-    cutoff = RUN - timedelta(days=min(since, (RUN - date.min).days))
     runs = sorted({d for t in truths for d in t if cutoff <= d < RUN})
     listed = ", ".join(d.isoformat() for d in runs) or "none"
     assert f"**Prior runs in window:** {len(runs)} ({listed})" in report, seed
@@ -223,8 +225,9 @@ def _dropped_items_report_their_last_prior_sighting(seed: int) -> None:
         if line.startswith("### Dropped since last run"):
             break
     dropped = [line for line in lines if line.startswith("- ")]
+    windowed = [{d for d in t if d >= RUN - timedelta(days=90)} for t in truths]
     wanted = [
-        max(d for d in t if d < RUN) for t in truths if _expected_bucket(t, False) == "dropped"
+        max(d for d in t if d < RUN) for t in windowed if _expected_bucket(t, False) == "dropped"
     ]
     assert len(dropped) == len(wanted), seed
     for line, last in zip(dropped, wanted):

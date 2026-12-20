@@ -796,11 +796,6 @@ def test_fetch_title_turns_transport_failures_into_the_url_sentinel():
         assert fetch_title("https://github.com/octo/repo", client=c) == "octo/repo: A repo"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="title_fetcher._github_title returns a non-str full_name, and _clean_title raises TypeError outside fetch_title's try",
-)
 def test_fetch_title_returns_the_url_for_a_malformed_github_payload():
     """fetch_title promises "Return URL on any failure". `_github_title` checks
     only that `full_name` is truthy, so `{"full_name": 42}` returns 42, and the
@@ -809,7 +804,7 @@ def test_fetch_title_returns_the_url_for_a_malformed_github_payload():
     is recorded as 'unexpected', but not queued, so the citation is lost."""
     with _github({"full_name": "octo/repo"}) as c:
         assert fetch_title("https://github.com/octo/repo", client=c) == "octo/repo"
-    with _github({"full_name": 42}) as c, known_defect(TypeError):
+    with _github({"full_name": 42}) as c:
         assert fetch_title("https://github.com/octo/repo", client=c) == (
             "https://github.com/octo/repo"
         )

@@ -40,7 +40,7 @@ from zotero_capture import claims, delta, doi_gate, health, opjournal, registry,
 from zotero_capture import github_visibility, repair, retire, snapshot, title_fetcher
 from zotero_capture import url_processing as up
 
-from conftest import clean_env, known_defect, KnownDefect, PLUGIN_ROOT
+from conftest import clean_env, PLUGIN_ROOT
 
 # --- input generators ----------------------------------------------------------
 
@@ -529,12 +529,6 @@ def test_fetch_title_answers_a_string_for_every_fuzzed_response():
             assert got and got == got.strip() and "\n" not in got, (url, body[:80], got)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="an inline SVG's <title> (an icon label) is stored as the page title "
-    "(title_fetcher.py:458, soup.find('title'))",
-)
 def test_an_svg_icon_label_is_not_the_document_title():
     """HTML's document title is the first `<title>` in the HTML namespace. An
     `<svg><title>` is an accessibility label for one graphic. `html.parser`
@@ -550,8 +544,7 @@ def test_an_svg_icon_label_is_not_the_document_title():
     assert title_of(url, html_page("<title>Real Article</title>", body_extra=svg)) == "Real Article"
     assert title_of(url, html_page("")) == url
     # The defect: the icon's label becomes the citation's title.
-    with known_defect():
-        assert title_of(url, html_page("", body_extra=svg)) == url
+    assert title_of(url, html_page("", body_extra=svg)) == url
 
 
 # Titles in scripts whose legacy encodings decode to plausible-looking Latin
@@ -566,12 +559,6 @@ _LEGACY_TITLES = (
 
 
 @pytest.mark.parametrize("charset,title", _LEGACY_TITLES, ids=[c for c, _ in _LEGACY_TITLES])
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="the charset in the HTTP Content-Type header is ignored when decoding the "
-    "title, so a header-only legacy encoding is stored as mojibake (title_fetcher.py:457)",
-)
 def test_a_charset_declared_only_in_the_http_header_decodes_the_title(charset, title):
     """`_fetch_title_raw` hands raw bytes to `BeautifulSoup(body, "html.parser")`
     and never passes the response's declared charset, so bs4 guesses. Without
@@ -588,16 +575,9 @@ def test_a_charset_declared_only_in_the_http_header_decodes_the_title(charset, t
     assert title_of(url, meta.decode().encode(charset)) == title
     assert title_of(url, html_page(f"<title>{title}</title>")) == title
     # The defect: the header says it, and the title is mojibake.
-    with known_defect():
-        assert title_of(url, body, f"text/html; charset={charset}") == title
+    assert title_of(url, body, f"text/html; charset={charset}") == title
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="every github.com/<owner>/<repo>/... deep link (issue, PR, file) is titled with "
-    "the repository's name and description (title_fetcher.py:302, unanchored path regex)",
-)
 def test_a_github_deep_link_is_not_titled_as_its_repository():
     """`_github_title` matches `^/([^/]+)/([^/]+)` with no end anchor, so an
     issue, a pull request and a source file are all resolved through
@@ -634,8 +614,7 @@ def test_a_github_deep_link_is_not_titled_as_its_repository():
         )
     # The defect: both deep links come back as the repository (one assert, so
     # neither case hides behind the other).
-    with known_defect():
-        assert repo_title not in (issue, blob), (issue, blob)
+    assert repo_title not in (issue, blob), (issue, blob)
 
 
 # --- snapshot: the hasher and its stored fingerprints ------------------------------
