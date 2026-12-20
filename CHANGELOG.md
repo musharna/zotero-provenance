@@ -99,6 +99,19 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### Eight maintenance scripts answered a missing configuration with a traceback; verify_dois.py dropped a DOI on `--limit -1`
+
+`verify_dois.py`, `drain_queue.py`, `verify_index.py`, `retire_rows.py`,
+`repair_urls.py`, `snapshot_pages.py`, `backfill_titles.py` and
+`corroborate_github.py` let `ConfigError` escape `main()`, so an unconfigured
+install got a Python traceback. Each now prints the missing variables as one
+message and exits 1, as `source_delta.py` and `show_claims.py` already did.
+`verify_dois.py --limit -1` was accepted and checked every DOI but the last
+(`list[:-1]`), so one source went unchecked and the run still looked clean; it
+is now a usage error (exit 2). `verify_dois.py` on a fresh install, before any
+capture, raised `sqlite3.OperationalError`; a missing index now reports zero
+rows, and the check does not create one.
+
 ### `/source-delta` bucketed items by sightings outside its own window
 
 `--since` chose which items the report listed and which runs its header

@@ -374,12 +374,6 @@ def test_verify_dois_without_ghostcite_exits_two_with_a_sentence(tmp_path: Path)
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="verify_dois.py on an install with no url_index.db raises sqlite3.OperationalError "
-    "instead of reporting zero rows",
-)
 def test_verify_dois_dry_run_before_any_capture_reports_zero_rows(tmp_path: Path) -> None:
     # Positive control: an index with one DOI row.
     present = _env(tmp_path / "a", **CONFIG_ENV)

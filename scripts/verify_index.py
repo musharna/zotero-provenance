@@ -37,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from zotero_capture.capture import STALE_CLAIM_S  # noqa: E402
 from zotero_capture.cli import build_client  # noqa: E402
-from zotero_capture.config import load_config  # noqa: E402
+from zotero_capture.config import ConfigError, load_config  # noqa: E402
 from zotero_capture.logging_setup import configure_cli_logging  # noqa: E402
 
 
@@ -186,7 +186,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--strict", action="store_true", help="exit 1 if the stores disagree")
     args = p.parse_args(argv)
 
-    config = load_config()
+    try:
+        config = load_config()
+    except ConfigError as e:
+        print(f"{p.prog}: {e}", file=sys.stderr)
+        return 1
     db_path = Path(args.db_path) if args.db_path else config.db_path
     # A missing index is still reported as an empty one -- the exit contract is
     # unchanged -- but it is said, and it is not created.
