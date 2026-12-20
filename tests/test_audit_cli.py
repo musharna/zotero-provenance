@@ -535,11 +535,6 @@ def test_source_delta_query_failure_is_exit_one_on_stderr(isolated, monkeypatch,
     # Positive control is test_source_delta_usage_errors' first call.
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="source_delta.py --run-started with a non-ISO date crashes with a ValueError traceback",
-)
 def test_source_delta_bad_run_started_is_a_usage_error(isolated, monkeypatch, capsys):
     rc, _ = _source_delta(monkeypatch, ["lit", "--run-started", "2026-05-01"])
     assert rc == 0
