@@ -99,6 +99,29 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### A token in a cited URL reached the synced library, and six other URL misreadings
+
+Each reproduced on master as a strict xfail before anything was changed.
+
+- **Userinfo was kept.** `git remote -v` prints
+  `https://x-access-token:<token>@github.com/...`; canonicalisation rebuilt the
+  `user:password@`, so the token became the Zotero item's `url` and the index
+  key. Userinfo is now dropped: it names who asked, not what was cited.
+- **Port 0 was dropped** (`if parts.port:`), storing the default port instead.
+- **Only a fixed list of `utm_` fields was stripped**, so GA4's
+  `utm_source_platform` and kin split one source into several items. Every
+  `utm_*` field is stripped, as the design says.
+- **`&sol;` and `&num;` were decoded** in prose, link destinations and anchor
+  hrefs, storing `/a/b` for `/a&sol;b`. A reference that spells a URL delimiter
+  is now kept as written everywhere; `&amp;` and non-delimiters still decode.
+- **Emphasis inside a bare URL cut it short**: `…/email/__init__.py` was stored
+  as `…/email`, a real directory nobody cited. Emphasis that a URL would end on
+  (`**https://…**`) is still markdown's.
+- **A list nested 10 deep, or a 20-deep blockquote, dropped every citation after
+  it**: markdown-it skips the rest of the document at its nesting bound. The
+  bound is now 100 (markdown-it's own default) instead of the commonmark
+  preset's 20.
+
 ### `snapshot`/`verify`: a 429 at `--sleep 0` was not waited out, and four more
 
 All five reproduced on master as strict-xfail tests before anything was changed.

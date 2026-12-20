@@ -590,11 +590,6 @@ def test_a_report_title_cannot_break_out_of_its_code_span(title):
     assert _presented(title) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="canonicalize keeps userinfo, so a URL's password is POSTed into the synced Zotero library",
-)
 def test_a_password_in_a_cited_url_does_not_reach_the_library(tmp_db):
     """SECURITY.md keeps claim text out of the library "because the library
     syncs". A cited URL with credentials in its userinfo (a clone URL with a
