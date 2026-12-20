@@ -203,7 +203,10 @@ def installed_version() -> str:
         return ""
     try:
         data = json.loads(manifest.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
+        # RecursionError is not a ValueError: `json.loads` raises it on nesting
+        # past the interpreter's limit, and it escaped out of capture_message
+        # (the same miss registry.resolve_pinned had, #95).
         logger.debug("could not read installed version from %s: %s", manifest, e)
         return ""
     if not isinstance(data, dict):
