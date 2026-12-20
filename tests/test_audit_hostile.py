@@ -658,16 +658,11 @@ def test_a_host_filter_does_not_widen_on_like_metacharacters(tmp_db):
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="project_slug.derive_slug finds the git root through '..' but names it lexically, so the slug is '..'",
-)
 def test_a_dot_dot_cwd_is_named_after_the_repo_it_resolves_into(tmp_path):
     """`_git_root` asks the filesystem whether `<candidate>/.git` exists, and
     the OS resolves `repo/sub/..` to `repo`, so the git root is found. Its
-    `.name` is then read from the unresolved path, which is "..": every item
-    captured from `--cwd repo/sub/../x` is tagged `project:..`."""
+    `.name` used to be read from the unresolved path, which is "..": every item
+    captured from `--cwd repo/sub/../x` was tagged `project:..`."""
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     (repo / "sub").mkdir()
@@ -676,8 +671,7 @@ def test_a_dot_dot_cwd_is_named_after_the_repo_it_resolves_into(tmp_path):
     # Positive control: the same directory spelled plainly is the repo.
     assert derive_slug(str(repo / "x"), env=env) == "repo"
 
-    with known_defect():
-        assert derive_slug(f"{repo}/sub/../x", env=env) == "repo"
+    assert derive_slug(f"{repo}/sub/../x", env=env) == "repo"
 
 
 @pytest.mark.parametrize(
