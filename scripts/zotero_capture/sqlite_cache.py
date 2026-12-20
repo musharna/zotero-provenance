@@ -185,6 +185,11 @@ MIGRATIONS = (
     # digest of those bytes was ever kept, so their sketch is unrecoverable.
     "ALTER TABLE url_index ADD COLUMN content_sketch TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE url_index ADD COLUMN content_sketch_algo TEXT NOT NULL DEFAULT ''",
+    # The day a claim's last sighting is filed under: the local date its seen:
+    # tag carries, which `last_seen` (a UTC instant) cannot give back for an
+    # evening capture west of UTC. Empty means not recorded: rows written before
+    # this column existed have only the instant.
+    "ALTER TABLE claim_link ADD COLUMN last_seen_date TEXT NOT NULL DEFAULT ''",
 )
 
 # The alphabet the Zotero API accepts for an object key: base32 without the

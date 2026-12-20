@@ -140,9 +140,9 @@ def main() -> int:
 
     if args.search:
         # One row past the limit is how a cut is told from an exact fit. A
-        # negative limit is SQLite's "no limit" and stays that.
+        # negative --limit means all of them, which search_claims spells None.
         unbounded = args.limit < 0 or args.limit >= _SQLITE_INT_MAX
-        rows = search_claims(db_path, args.search, limit=-1 if unbounded else args.limit + 1)
+        rows = search_claims(db_path, args.search, limit=None if unbounded else args.limit + 1)
         cut = not unbounded and len(rows) > args.limit
         if cut:
             rows = rows[: args.limit]

@@ -477,6 +477,7 @@ def test_claim_links_round_trip_unicode_sentences_and_counts(tmp_db):
         "first_seen": "2026-12-01T00:00:00+00:00",
         "last_seen": "2026-12-05T00:00:00+00:00",
         "times_seen": 2,
+        "last_seen_date": "",
     }
     assert format_claims([row]) == [url, f"  2026-12-05 (x2)  [projet-{FOX}] {claim}"]
     # Negative: an empty claim is refused and stores nothing.

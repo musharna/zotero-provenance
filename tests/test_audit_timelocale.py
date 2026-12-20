@@ -645,13 +645,6 @@ def test_claim_age_is_absolute_across_writer_offsets(tmp_db):
     assert lookup_url(tmp_db, fresh_url)["pending_key"] == "DDDD2345"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="claims.py:164 shows the UTC date of a claim's last_seen, while the Zotero "
-    "seen: tag and accessDate use the local date: an evening capture west of UTC is "
-    "listed under the next day",
-)
 def test_claim_listing_dates_a_sighting_on_the_same_day_as_its_seen_tag(tmp_db):
     init_db(tmp_db)
     # One instant, as cli.main sees it at 20:30 in New York in December:
