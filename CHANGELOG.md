@@ -99,6 +99,19 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### The hooks' dependency check passed a missing defusedxml and an absent interpreter
+
+`zp_check_deps` probed five modules; `title_fetcher` imports a sixth,
+`defusedxml`, at module scope, and the README's install line left it out too.
+Following the README gave an interpreter the check passed and the capture
+could not start on: every cited URL logged a raw `ImportError` traceback, the
+failure the check exists to turn into a sentence. The check also read only
+the probe's output, so an interpreter that could not run at all printed
+nothing and passed as "nothing missing"; the hook then logged one undated
+`timeout: failed to run command` line that health cannot place in time. Both
+now leave a dated `missing-dependencies` record, and the README's pip line
+installs all six packages.
+
 ### A token in a cited URL reached the synced library, and six other URL misreadings
 
 Each reproduced on master as a strict xfail before anything was changed.
