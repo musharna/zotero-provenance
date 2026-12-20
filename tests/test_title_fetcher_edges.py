@@ -412,3 +412,102 @@ def test_a_redirect_that_was_not_followed_is_not_the_page(status: int):
 
     # Positive control: the same document served as a 200 is a page.
     assert _fetch(_html(notice, status=200)) == "Object moved"
+
+
+# --- 6. the edges of the resolver and decoding fixes (fixwave, 2026-12-19) ----
+
+
+_ATOM = (
+    '<feed xmlns="http://www.w3.org/2005/Atom"><title>query</title>'
+    "<entry><title>{}</title></entry></feed>"
+)
+
+
+@pytest.mark.parametrize(
+    "path,arxiv_id",
+    [
+        ("/abs/1706.03762", "1706.03762"),
+        ("/abs/hep-th/9711200", "hep-th/9711200"),
+        ("/pdf/hep-th/9711200v2", "hep-th/9711200"),
+        ("/abs/math.GT/0309136", "math.GT/0309136"),
+        ("/abs/cond-mat/0102536v1", "cond-mat/0102536"),
+    ],
+)
+def test_both_arxiv_id_shapes_reach_the_export_api(path: str, arxiv_id: str):
+    """Old-style ids carry an archive, a hyphen or a subject class, and a slash.
+    The pattern took only YYMM.NNNNN, so these never reached the export API."""
+    asked: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.params.get("id_list"))
+        return httpx.Response(200, text=_ATOM.format(f"Paper {arxiv_id}"))
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert tf._arxiv_title(client, f"https://arxiv.org{path}") == f"Paper {arxiv_id}"
+    assert asked == [arxiv_id]
+
+
+def _doi_answer_of(size: int) -> bytes:
+    head, tail = b'{"title": "Capped", "pad": "', b'"}'
+    return head + b"a" * (size - len(head) - len(tail)) + tail
+
+
+def test_an_identifier_answer_is_read_up_to_the_cap_and_no_further():
+    """Exactly MAX_BYTES is a whole answer; one byte more is not read whole, so
+    there is no document to parse and the resolver gives way to the scrape."""
+
+    def client_for(body: bytes) -> httpx.Client:
+        return httpx.Client(
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, content=body))
+        )
+
+    at_cap, over_cap = _doi_answer_of(MAX_BYTES), _doi_answer_of(MAX_BYTES + 1)
+    assert (len(at_cap), len(over_cap)) == (MAX_BYTES, MAX_BYTES + 1)
+    with client_for(at_cap) as client:
+        assert tf._doi_title(client, "https://doi.org/10.1234/x") == "Capped"
+    with client_for(over_cap) as client:
+        assert tf._doi_title(client, "https://doi.org/10.1234/x") is None
+
+
+def test_a_github_description_that_is_not_text_is_left_out():
+    """A resolver returns a str: a JSON object in `description` was formatted
+    into the title as its Python repr."""
+
+    def client_for(payload: dict) -> httpx.Client:
+        return httpx.Client(
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, json=payload))
+        )
+
+    with client_for({"full_name": "o/r", "description": "A repo"}) as client:
+        assert tf._github_title(client, "https://github.com/o/r") == "o/r: A repo"
+    with client_for({"full_name": "o/r", "description": {"text": "A repo"}}) as client:
+        assert tf._github_title(client, "https://github.com/o/r") == "o/r"
+
+
+def test_a_mathml_title_is_not_the_document_title():
+    """Like `<svg>`, `<math>` is foreign content: a `<title>` in it is not HTML's."""
+    math = b"<math><title>x squared</title><mi>x</mi></math>"
+    assert _fetch(_html(b"<html><head><title>Real</title></head>" + math + _PROSE)) == "Real"
+    assert _fetch(_html(b"<html><head></head>" + math + _PROSE)) == URL
+
+
+def test_a_header_charset_no_codec_knows_falls_back_to_the_guess():
+    """The header charset is tried first, never trusted blindly: a name no codec
+    knows is skipped and the page decodes as it did before."""
+    page = "<html><head><title>Caf\u00e9</title></head>".encode() + _PROSE
+
+    def served_as(ctype: str) -> httpx.MockTransport:
+        return httpx.MockTransport(
+            lambda r: httpx.Response(200, headers={"content-type": ctype}, content=page)
+        )
+
+    assert _fetch(served_as("text/html; charset=utf-8")) == "Caf\u00e9"
+    assert _fetch(served_as("text/html; charset=no-such-codec")) == "Caf\u00e9"
+
+
+def test_an_unpaired_surrogate_is_replaced_and_a_real_astral_character_kept():
+    """`json.loads` hands back a lone surrogate as-is; it has no UTF-8 encoding,
+    so the item POST could not be built."""
+    assert _clean_title("Caf\u00e9 \U0001f98a study") == "Caf\u00e9 \U0001f98a study"
+    assert _clean_title("Caf\u00e9 \ud83d study") == "Caf\u00e9 \ufffd study"
+    assert _clean_title("\udc00 tail") == "\ufffd tail"

@@ -837,17 +837,10 @@ def test_title_fetch_sends_github_token_only_when_set(monkeypatch):
     assert _github_auth_header("", monkeypatch) is None
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="title_fetcher.py:306 a whitespace-only GITHUB_TOKEN is sent as 'Bearer   ' "
-    "(GitHub answers 401, title unresolved); github_visibility.read_token strips it",
-)
 def test_title_fetch_treats_a_blank_github_token_as_none(monkeypatch):
     assert github_visibility.read_token({"GITHUB_TOKEN": "   "}) != "   "
     assert _github_auth_header(None, monkeypatch) is None
-    with known_defect():
-        assert _github_auth_header("   ", monkeypatch) is None
+    assert _github_auth_header("   ", monkeypatch) is None
 
 
 # --------------------------------------------------------------------------

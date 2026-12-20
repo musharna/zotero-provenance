@@ -264,12 +264,6 @@ def test_a_dot_segment_url_is_not_corroborated_as_an_existing_repository() -> No
     assert (slug, verdict, seen) == (None, UNKNOWN, [])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="_github_title() puts unvalidated path segments into the API URL, so a "
-    "cited https://github.com/../user sends GITHUB_TOKEN to api.github.com/user",
-)
 def test_the_title_fetcher_sends_the_github_token_only_to_a_repository_endpoint(
     monkeypatch,
 ) -> None:
@@ -297,8 +291,7 @@ def test_the_title_fetcher_sends_the_github_token_only_to_a_repository_endpoint(
     credentialed = sorted(
         path for host, path, auth in seen if host == "api.github.com" and auth is not None
     )
-    with known_defect():
-        assert [p for p in credentialed if not p.startswith("/repos/")] == []
+    assert [p for p in credentialed if not p.startswith("/repos/")] == []
 
 
 # --------------------------------------------------------------------------

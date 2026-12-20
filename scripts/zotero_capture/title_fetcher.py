@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import ipaddress
+import json
 import logging
 import os
 import re
@@ -17,6 +18,7 @@ import httpx
 from bs4 import BeautifulSoup, UnicodeDammit
 
 from . import USER_AGENT
+from .github_visibility import repo_slug
 from .url_processing import (
     DOI_HOSTS,
     IPAddress,
@@ -283,7 +285,17 @@ def _source_offset(text: str, line: int, column: int) -> int:
     return offset + column
 
 
-def _title_source(body: bytes, url: str) -> str | None:
+def _is_document_title(tag) -> bool:
+    """HTML's document title: a `<title>` in the HTML namespace.
+
+    `html.parser` has no namespaces, so an `<svg><title>` -- the accessible
+    label of one graphic, often a menu icon -- is a `title` tag like any other.
+    Inside `<svg>` or `<math>` it names that element, not the page.
+    """
+    return tag.name == "title" and tag.find_parent(("svg", "math")) is None
+
+
+def _title_source(body: bytes, url: str, charset: str | None = None) -> str | None:
     """The source inside the document's <title> element, entity references and
     literal tags as written; None when it has no title or the title never closes.
 
@@ -299,14 +311,21 @@ def _title_source(body: bytes, url: str) -> str | None:
     fragment: the read loop's whole-title test can be satisfied by a commented
     out <title> while the real one is cut off by the deadline or the byte cap,
     and bs4 hands back an unclosed <title> as though it were whole.
+
+    `charset` is the one the HTTP Content-Type header declared. It is tried
+    before any guess: a server sends it so that a page with no `<meta charset>`
+    need not be guessed at, and a guess reads KOI8-R or Shift_JIS as Latin
+    mojibake. A name no codec knows is skipped and the guess goes on as before.
     """
     # Decoded here, as bs4 would decode the bytes itself, so that the positions
     # it reports index into a string this function holds.
-    markup = UnicodeDammit(body, is_html=True).unicode_markup
+    markup = UnicodeDammit(
+        body, known_definite_encodings=[charset] if charset else [], is_html=True
+    ).unicode_markup
     if markup is None:
         markup = body.decode("utf-8", errors="replace")
     try:
-        tag = BeautifulSoup(markup, "html.parser").find("title")
+        tag = BeautifulSoup(markup, "html.parser").find(_is_document_title)
     except Exception as e:  # html.parser raises on some malformed markup
         logger.debug("bs4 parse failed for %s: %s", url, e)
         span = _whole_title_span(markup)
@@ -340,26 +359,52 @@ _MARKUP_RE = re.compile(
     re.IGNORECASE,
 )
 _WS_RE = re.compile(r"\s+")
+# A surrogate code point is not a character and has no UTF-8 encoding. JSON can
+# still spell one (`"\ud83d"`, half of a truncated emoji), and json.loads hands
+# it back as-is; the Zotero POST then cannot be encoded at all. U+FFFD is what
+# html.unescape and every decoder here already put in place of one.
+_SURROGATE_RE = re.compile("[\ud800-\udfff]")
 
 
 def _clean_title(title: str) -> str:
     """Flatten a typeset title into the single line a Zotero item should hold."""
     text = _MARKUP_RE.sub("", title)
     text = html.unescape(text)
+    text = _SURROGATE_RE.sub("\ufffd", text)
     return _WS_RE.sub(" ", text).strip()
+
+
+def _get_capped(client: httpx.Client, url: str, **kwargs) -> bytes | None:
+    """GET an identifier API's answer, read no further than a page would be.
+
+    None for an error status, or for an answer larger than MAX_BYTES: a
+    truncated JSON or Atom document cannot be parsed, so there is nothing to
+    keep, and stopping the read is the point -- `client.get` buffered all of it.
+    """
+    with client.stream("GET", url, **kwargs) as resp:
+        if resp.status_code >= 400:
+            return None
+        body = bytearray()
+        for chunk in resp.iter_bytes():
+            body += chunk
+            if len(body) > MAX_BYTES:
+                logger.debug("identifier API answer for %s exceeds %d bytes", url, MAX_BYTES)
+                return None
+    return bytes(body)
 
 
 def _doi_title(client: httpx.Client, url: str) -> str | None:
     """Ask the DOI resolver for citation metadata. None if it can't be had."""
     try:
-        resp = client.get(
+        body = _get_capped(
+            client,
             url,
             headers={"Accept": _CSL_ACCEPT},
             follow_redirects=True,
         )
-        if resp.status_code >= 400:
+        if body is None:
             return None
-        title = resp.json().get("title")
+        title = json.loads(body).get("title")
     except Exception as e:  # malformed JSON, transport failure, timeout
         logger.debug("DOI content negotiation failed for %s: %s", url, e)
         return None
@@ -371,21 +416,28 @@ def _doi_title(client: httpx.Client, url: str) -> str | None:
     return None
 
 
+# Both shapes arXiv has minted: YYMM.NNNNN since 2007, and before that
+# archive[.SUBJECT-CLASS]/YYMMNNN (hep-th/9711200, math.GT/0309136). The export
+# API takes either in id_list.
+_ARXIV_ID_RE = re.compile(r"(\d{4}\.\d{4,5}|[a-z]+(?:-[a-z]+)*(?:\.[A-Z]{2})?/\d{7})")
+
+
 def _arxiv_title(client: httpx.Client, url: str) -> str | None:
     """Resolve an arXiv id through the export API (the abs page 403s a plain fetch)."""
-    m = re.search(r"(\d{4}\.\d{4,5})", urlsplit(url).path)
+    m = _ARXIV_ID_RE.search(urlsplit(url).path)
     if not m:
         return None
-    resp = client.get(
+    body = _get_capped(
+        client,
         "http://export.arxiv.org/api/query",
         params={"id_list": m.group(1)},
         follow_redirects=True,
     )
-    if resp.status_code >= 400:
+    if body is None:
         return None
     ns = {"atom": "http://www.w3.org/2005/Atom"}
     # Scope to <entry>: the feed carries its own <title> that is not the paper's.
-    entry = ElementTree.fromstring(resp.text).find("atom:entry/atom:title", ns)
+    entry = ElementTree.fromstring(body).find("atom:entry/atom:title", ns)
     return entry.text.strip() if entry is not None and entry.text else None
 
 
@@ -395,14 +447,15 @@ def _pubmed_title(client: httpx.Client, url: str) -> str | None:
     if not m:
         return None
     pmid = m.group(1)
-    resp = client.get(
+    body = _get_capped(
+        client,
         "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
         params={"db": "pubmed", "id": pmid, "retmode": "json"},
         follow_redirects=True,
     )
-    if resp.status_code >= 400:
+    if body is None:
         return None
-    title = resp.json().get("result", {}).get(pmid, {}).get("title")
+    title = json.loads(body).get("result", {}).get(pmid, {}).get("title")
     return title.strip() if isinstance(title, str) and title.strip() else None
 
 
@@ -438,26 +491,37 @@ def _github_title(client: httpx.Client, url: str) -> str | None:
     Roughly half of captured GitHub URLs are dead or private repos that 404 here;
     those correctly stay unresolved rather than getting an invented title.
     `GITHUB_TOKEN` lifts the anonymous 60/hour rate limit when one is available.
+
+    Only a repository ROOT is a repository: `repo_slug` is the one place that
+    decides that, and it refuses deep links (an issue is not its repo), names
+    GitHub cannot hold, and the `.`/`..` segments httpx would collapse out of
+    `/repos/`, which sent the token to whatever endpoint the cited URL named.
+    The token is stripped as `github_visibility.read_token` strips it: blank is
+    no token, not `Bearer   `.
     """
-    m = re.match(r"^/([^/]+)/([^/]+)", urlsplit(url).path)
-    if not m:
+    slug = repo_slug(url)
+    if slug is None:
         return None
+    owner, repo = slug
     headers = {"Accept": "application/vnd.github+json"}
-    token = os.environ.get("GITHUB_TOKEN")
+    token = (os.environ.get("GITHUB_TOKEN") or "").strip()
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    resp = client.get(
-        f"https://api.github.com/repos/{m.group(1)}/{m.group(2).removesuffix('.git')}",
+    body = _get_capped(
+        client,
+        f"https://api.github.com/repos/{owner}/{repo}",
         headers=headers,
         follow_redirects=True,
     )
-    if resp.status_code >= 400:
+    if body is None:
         return None
-    data = resp.json()
+    data = json.loads(body)
     name, desc = data.get("full_name"), data.get("description")
-    if not name:
+    # The payload is remote input: a resolver returns a str or None, never
+    # whatever type the JSON happened to hold.
+    if not isinstance(name, str) or not name.strip():
         return None
-    return f"{name}: {desc}" if desc else name
+    return f"{name}: {desc}" if isinstance(desc, str) and desc else name
 
 
 _RESOLVERS: dict[str, Callable[[httpx.Client, str], str | None]] = {
@@ -598,7 +662,7 @@ def _fetch_title_raw(url: str, *, client: httpx.Client | None = None) -> str:
                     visible_text_chars(body),
                 )
                 return url
-        return _title_source(body, url) or url
+        return _title_source(body, url, resp.charset_encoding) or url
     except (httpx.HTTPError, OSError) as e:
         logger.debug("title fetch failed for %s: %s", url, e)
         return url

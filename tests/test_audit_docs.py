@@ -1005,13 +1005,6 @@ def test_identifiers_are_resolved_not_scraped() -> None:
     assert got == want
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="docs/design.md:18 says arxiv.org is resolved via the export API; title_fetcher.py:236 "
-    "matches only YYMM.NNNNN ids, so old-style ids (hep-th/9711200) fall back to the scrape "
-    "arXiv refuses and stay title:unresolved",
-)
 def test_old_style_arxiv_ids_are_resolved_too() -> None:
     seen: list[tuple[str, str]] = []
     with _guarded_client(_identifier_handler(seen)) as client:
@@ -1021,8 +1014,7 @@ def test_old_style_arxiv_ids_are_resolved_too() -> None:
             == "Attention Is All You Need"
         )
         got = fetch_title("https://arxiv.org/abs/hep-th/9711200", client=client)
-    with known_defect():
-        assert got == "The Large N Limit of Superconformal Field Theories and Supergravity", seen
+    assert got == "The Large N Limit of Superconformal Field Theories and Supergravity", seen
 
 
 def test_identifier_failure_falls_back_to_the_ordinary_scrape() -> None:
