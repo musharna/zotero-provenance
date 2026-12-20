@@ -434,12 +434,6 @@ def test_api_base_default_override_and_trailing_slashes(monkeypatch):
     assert api_base() == "http://127.0.0.1:9/zot"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="zotero_client.py:28 an empty ZOTERO_API_BASE yields '' instead of the "
-    "default, so every request fails with httpx.UnsupportedProtocol",
-)
 def test_empty_api_base_falls_back_to_the_default(monkeypatch):
     assert api_base() == DEFAULT_API_BASE
     monkeypatch.setenv("ZOTERO_API_BASE", "")

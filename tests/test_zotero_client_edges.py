@@ -350,11 +350,16 @@ def test_post_webpage_item_survives_a_url_urlsplit_raises_on(url):
 
     def handler(req: httpx.Request) -> httpx.Response:
         posted.append(json.loads(req.content))
-        return httpx.Response(200, json={"successful": {"0": {"key": GOOD_KEY}}, "failed": {}})
+        # Zotero stores the item under the key the client posted.
+        key = posted[-1][0]["key"]
+        return httpx.Response(200, json={"successful": {"0": {"key": key}}, "failed": {}})
 
     client = _client(handler)
-    assert client.post_webpage_item(url_canonical=url, title="t", access_date="d", tags=[]) == (
-        GOOD_KEY
+    assert (
+        client.post_webpage_item(
+            url_canonical=url, title="t", access_date="d", tags=[], item_key=GOOD_KEY
+        )
+        == GOOD_KEY
     )
     assert posted[-1][0]["websiteTitle"] == ""
     # Positive control: an ordinary url still names its host, lowercased.

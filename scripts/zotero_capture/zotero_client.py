@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 
 from . import USER_AGENT
-from .sqlite_cache import new_zotero_key
+from .sqlite_cache import new_zotero_key, tag_list
 from .url_processing import split_url
 
 logger = logging.getLogger(__name__)
@@ -40,8 +40,12 @@ _ITEM_KEY_RE = re.compile(r"[A-Za-z0-9_-]+")
 
 
 def api_base() -> str:
-    """The Zotero API root. Overridable for tests and API-compatible servers."""
-    return os.environ.get("ZOTERO_API_BASE", DEFAULT_API_BASE).rstrip("/")
+    """The Zotero API root. Overridable for tests and API-compatible servers.
+
+    An empty value means unset, as it does for a shell `VAR=` line: read as a
+    base, '' made every request fail with httpx.UnsupportedProtocol.
+    """
+    return (os.environ.get("ZOTERO_API_BASE") or DEFAULT_API_BASE).rstrip("/")
 
 
 class ZoteroError(Exception):
@@ -210,6 +214,7 @@ class ZoteroClient:
         needed, since the docs call it redundant for versioned requests.
         """
         item_key = item_key or new_zotero_key()
+        tags = tag_list(tags)
         payload = [
             {
                 "key": item_key,
@@ -235,7 +240,15 @@ class ZoteroClient:
         entry = next(iter(successful.values()))
         if not isinstance(entry, dict) or not isinstance(entry.get("key"), str):
             raise ZoteroError(f"POST /items returned a successful entry with no key: {body}")
-        return entry["key"]
+        # The key was chosen here and Zotero stores the item under it, so the
+        # response can only confirm it. It used to be returned as given, stored
+        # as the row's zotero_key and spliced into every later write path: a
+        # response naming "../collections/X", or another item, became the key.
+        if entry["key"] != item_key:
+            raise ZoteroError(
+                f"POST /items returned key {entry['key']!r} for the item posted as {item_key!r}"
+            )
+        return item_key
 
     def iter_collection_items(
         self,
@@ -340,6 +353,7 @@ class ZoteroClient:
         # item marked unresolved while reporting success. It also let a single
         # contended item spend the run's entire re-enrichment budget.
         _check_attempts(attempts)
+        new_tags = tag_list(new_tags)
         memo: dict[str, str] = {}
 
         def resolve_once(current_url: str) -> str:
@@ -443,6 +457,12 @@ class ZoteroClient:
             return False
         data, version = opened
         existing_tags = set(_tag_names(data, f"GET /items/{item_key}"))
+        # The PATCH replaces the whole array, so a tag written back as a bare
+        # {'tag': name} loses its `type` (an automatic tag becomes manual).
+        # Rewrite each kept tag as the object it was read as.
+        read_as: dict[str, dict[str, Any]] = {}
+        for t in data.get("tags", []):  # validated by _tag_names above
+            read_as.setdefault(t["tag"], t)
         merged = existing_tags | set(new_tags)
 
         resolved_title: str | None = None
@@ -468,7 +488,7 @@ class ZoteroClient:
         # the item was re-selected as unresolved on every pass.
         if merged == existing_tags and resolved_title is None:
             return False
-        patch_body: dict[str, Any] = {"tags": [{"tag": t} for t in sorted(merged)]}
+        patch_body: dict[str, Any] = {"tags": [read_as.get(t, {"tag": t}) for t in sorted(merged)]}
         if resolved_title is not None:
             patch_body["title"] = resolved_title
         resp = self._client.patch(

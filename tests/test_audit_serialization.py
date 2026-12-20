@@ -576,12 +576,6 @@ def test_add_tags_patch_round_trips_unicode_tags_exactly():
     assert patches == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="ZoteroClient._try_add_tags rebuilds tags as {'tag': name}, dropping 'type', "
-    "so every tag it rewrites becomes a manual (type 0) tag",
-)
 def test_add_tags_keeps_the_type_of_the_tags_it_rewrites():
     client, patches = _item_server(
         {
