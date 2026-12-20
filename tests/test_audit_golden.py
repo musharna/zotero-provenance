@@ -28,7 +28,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import PLUGIN_ROOT, KnownDefect, clean_env, known_defect
+from conftest import PLUGIN_ROOT, clean_env, known_defect
 from zotero_capture import health_cli
 from zotero_capture.claims import format_claims, record_claim, search_claims
 from zotero_capture.config import Config

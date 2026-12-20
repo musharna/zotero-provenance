@@ -45,7 +45,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from conftest import SCRIPTS_DIR, KnownDefect, clean_env, known_defect
+from conftest import SCRIPTS_DIR, clean_env, known_defect
 from zotero_capture import capture as cap
 from zotero_capture import health, opjournal, snapshot, staleness, title_fetcher
 from zotero_capture.capture import MAX_REENRICH_PER_RUN, capture_message

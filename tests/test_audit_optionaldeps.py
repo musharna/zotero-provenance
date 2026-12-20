@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import PLUGIN_ROOT, KnownDefect, clean_env, known_defect
+from conftest import PLUGIN_ROOT, clean_env, known_defect
 
 from zotero_capture import __version__, health_cli, registry, staleness
 from zotero_capture.config import ConfigError, load_config

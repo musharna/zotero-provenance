@@ -27,7 +27,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from conftest import PLUGIN_ROOT, KnownDefect, clean_env, known_defect
+from conftest import PLUGIN_ROOT, clean_env, known_defect
 
 import zotero_capture.cli as cli
 from zotero_capture.health_ledger import open_incident

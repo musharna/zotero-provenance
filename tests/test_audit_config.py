@@ -31,7 +31,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from conftest import KnownDefect, known_defect
+from conftest import known_defect
 
 from zotero_capture import cli, health_cli, staleness, title_fetcher
 from zotero_capture import github_visibility

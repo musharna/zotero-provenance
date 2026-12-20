@@ -27,7 +27,7 @@ from datetime import date, datetime, timedelta, timezone
 import httpx
 import pytest
 
-from conftest import KnownDefect, known_defect
+from conftest import known_defect
 
 from zotero_capture import capture, cli, health, health_cli, title_fetcher
 from zotero_capture.doi_gate import _count

@@ -36,7 +36,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from conftest import PLUGIN_ROOT, KnownDefect, clean_env, known_defect
+from conftest import PLUGIN_ROOT, clean_env, known_defect
 from zotero_capture import health
 from zotero_capture.capture import CaptureFailure, CaptureResult, capture_message
 from zotero_capture.claims import claim_for, claims_for_url, format_claims, record_claim

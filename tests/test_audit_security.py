@@ -27,7 +27,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from conftest import KnownDefect, known_defect
+from conftest import known_defect
 from zotero_capture import title_fetcher
 from zotero_capture.cli import run_capture
 from zotero_capture.doi_gate import run_ghostcite

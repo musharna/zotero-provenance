@@ -34,7 +34,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from conftest import KnownDefect, clean_env, known_defect
+from conftest import clean_env, known_defect
 from zotero_capture.capture import STALE_CLAIM_S, capture_message
 from zotero_capture.claims import claims_for_url, format_claims
 from zotero_capture.delta import seen_dates
