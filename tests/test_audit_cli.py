@@ -325,11 +325,6 @@ def test_empty_triage_argument_is_not_a_capture(tmp_path):
     assert proc.returncode != 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="a SIGTERM during --triage exits 0, so /triage reports a tag that was never added",
-)
 def test_triage_cut_off_by_sigterm_is_not_success(isolated, monkeypatch):
     _bound_index(isolated, ("https://fixturehost.org/known", "KNOWNKEY"))
     zotero = MagicMock()
