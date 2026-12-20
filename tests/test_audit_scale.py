@@ -837,12 +837,6 @@ def _peak_bytes(fn) -> tuple[int, object]:
         tracemalloc.stop()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="opjournal.read_events loads the whole operations journal (read_text, splitlines, "
-    "every event) on each health check; memory grows with the journal's age",
-)
 def test_reading_a_long_journal_for_interrupted_runs_takes_bounded_memory(tmp_path):
     db = tmp_path / "url_index.db"
     path = opjournal.journal_path(db)
