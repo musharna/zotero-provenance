@@ -36,7 +36,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from conftest import PLUGIN_ROOT, KnownDefect, clean_env, known_defect
+from conftest import PLUGIN_ROOT, clean_env, known_defect
 from zotero_capture import health
 from zotero_capture.capture import CaptureFailure, CaptureResult, capture_message
 from zotero_capture.claims import claim_for, claims_for_url, format_claims, record_claim
@@ -477,6 +477,7 @@ def test_claim_links_round_trip_unicode_sentences_and_counts(tmp_db):
         "first_seen": "2026-12-01T00:00:00+00:00",
         "last_seen": "2026-12-05T00:00:00+00:00",
         "times_seen": 2,
+        "last_seen_date": "",
     }
     assert format_claims([row]) == [url, f"  2026-12-05 (x2)  [projet-{FOX}] {claim}"]
     # Negative: an empty claim is refused and stores nothing.
@@ -576,12 +577,6 @@ def test_add_tags_patch_round_trips_unicode_tags_exactly():
     assert patches == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="ZoteroClient._try_add_tags rebuilds tags as {'tag': name}, dropping 'type', "
-    "so every tag it rewrites becomes a manual (type 0) tag",
-)
 def test_add_tags_keeps_the_type_of_the_tags_it_rewrites():
     client, patches = _item_server(
         {
@@ -670,13 +665,6 @@ def _capture_with_title(tmp_path: Path, name: str, url: str, title_json: bytes):
     return result, posts, db
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="a CSL-JSON title with an unpaired surrogate (\\ud83d) passes fetch_title, "
-    "then httpx cannot UTF-8-encode the POST: no request is sent, yet capture queues "
-    "'interrupted after the POST was issued' and leaves the claim held",
-)
 def test_a_title_with_an_unpaired_surrogate_is_still_captured(tmp_path):
     # Positive control: a well-formed astral title goes out byte-exact.
     ok_url = "https://doi.org/10.1234/good"
@@ -693,8 +681,7 @@ def test_a_title_with_an_unpaired_surrogate_is_still_captured(tmp_path):
     result, posts, db = _capture_with_title(
         tmp_path, "bad", bad_url, b'{"title": "Caf\\u00e9 \\ud83d study"}'
     )
-    with known_defect():
-        assert [p["url"] for p in posts] == [bad_url]
+    assert [p["url"] for p in posts] == [bad_url]
     assert result.errors == []
     assert result.urls_new == 1
     assert retry_queue_entries(db) == []

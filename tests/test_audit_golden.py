@@ -28,7 +28,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import PLUGIN_ROOT, KnownDefect, clean_env, known_defect
+from conftest import PLUGIN_ROOT, clean_env, known_defect
 from zotero_capture import health_cli
 from zotero_capture.claims import format_claims, record_claim, search_claims
 from zotero_capture.config import Config
@@ -381,11 +381,6 @@ def test_drain_report_golden_applied(tmp_path):
     assert retry_queue_depth(db) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="drain dry run says abandoned entries 'are no longer queued' but removes nothing",
-)
 def test_drain_dry_run_does_not_claim_entries_were_removed(tmp_path):
     """drain.py:142-147 prints the post-removal sentence whenever `abandoned` is
     non-zero, and the dry run (drain.py:74-78) counts into `abandoned` without
@@ -491,11 +486,6 @@ def test_snapshot_report_golden():
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="snapshot report prints the partial-hash count as a subset of 'unreachable'",
-)
 def test_snapshot_report_partial_count_sits_under_hashed():
     """snapshot.py:1473 indents "of those partial" under "unreachable", but
     snapshot.py:1166-1168 counts `partial` only for rows that WERE hashed. A run
@@ -685,11 +675,6 @@ def test_health_sub_hour_window_is_named_truthfully():
     assert "last 0 hours" not in warnings[0], warnings[0]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="health: the incident-kind summary omits kinds past the first five incidents",
-)
 def test_health_ledger_kinds_cover_every_open_incident(tmp_path):
     """health.py:340-350 states the TOTAL count, then a [kinds] list computed
     from only the five incidents it shows. Five old stale rows and one newer
@@ -705,8 +690,7 @@ def test_health_ledger_kinds_cover_every_open_incident(tmp_path):
     )
     assert warning.startswith("6 open integrity incident(s) [")
     assert "inc-1, inc-2, inc-3, inc-4, inc-5 (+1 more)" in warning
-    with known_defect():
-        assert "unverified" in warning, warning
+    assert "unverified" in warning, warning
 
 
 # --------------------------------------------------------------------- health CLI
@@ -793,16 +777,11 @@ def test_health_cli_session_banner_golden(monkeypatch, capsys, tmp_path):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="health CLI prints 'last touched None' for a run killed before its first step",
-)
 def test_health_cli_unfinished_run_with_no_steps_names_no_none(monkeypatch, capsys, tmp_path):
-    """health_cli.py:258-263 formats `op['last_target']`, which
-    opjournal.unfinished_operations (opjournal.py:158) sets to None when a run
-    has no steps -- e.g. a prune killed during its collection walk, which runs
-    before any step is journalled."""
+    """health_cli formatted `op['last_target']` unconditionally, and
+    opjournal.unfinished_operations sets it to None when a run has no steps --
+    e.g. a prune killed during its collection walk, which runs before any step
+    is journalled -- so the warning read 'last touched None'."""
     _journal(
         tmp_path,
         {"op_id": "op1", "command": "prune", "event": "start", "ts": "2026-12-14T09:00:00+0000"},
@@ -810,8 +789,7 @@ def test_health_cli_unfinished_run_with_no_steps_names_no_none(monkeypatch, caps
     rc, out, _ = _health(monkeypatch, capsys, tmp_path)
     assert rc == 0
     assert "  - a `prune` run started 2026-12-14T09:00:00+0000 never finished (0 step(s)" in out
-    with known_defect():
-        assert "None" not in out, out
+    assert "None" not in out, out
 
 
 def test_health_cli_real_process_golden(tmp_path):

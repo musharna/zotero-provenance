@@ -63,14 +63,20 @@ zp_timeout() {
 # missing one kills the hook before the staleness guard — before ANY of this
 # plugin's own error handling — and the user sees a raw ImportError in a log
 # they have no reason to be reading. Returns non-zero and names the fix.
+#
+# The list is every module-scope runtime import (pyproject's dependencies, by
+# import name). It omitted defusedxml, which title_fetcher imports, so a
+# missing defusedxml passed the check and the hook died on the very traceback
+# this function exists to prevent.
 zp_check_deps() {
 	local py="$1" log="$2"
-	local missing
-	missing="$("$py" - <<-'PYEOF' 2>/dev/null
+	local need="httpx bs4 idna linkify_it markdown_it defusedxml"
+	local missing status
+	# shellcheck disable=SC2086 # $need is a word list, split on purpose
+	missing="$("$py" - $need <<-'PYEOF' 2>/dev/null
 		import importlib, sys
-		need = ["httpx", "bs4", "idna", "linkify_it", "markdown_it"]
 		out = []
-		for m in need:
+		for m in sys.argv[1:]:
 		    try:
 		        importlib.import_module(m)
 		    except Exception:
@@ -78,16 +84,27 @@ zp_check_deps() {
 		sys.stdout.write(" ".join(out))
 	PYEOF
 	)"
+	status=$?
+	# The ts is load-bearing, not decoration: the health check discards any
+	# record it cannot place in time, so an event without one is invisible
+	# to the very thing meant to report it. On a fresh install with missing
+	# dependencies there may be no other record at all, and health would
+	# then stay silent forever.
+	local ts py_json="${py//\\/\\\\}"
+	py_json="${py_json//\"/\\\"}"
+	ts="$(date '+%Y-%m-%dT%H:%M:%S%z')"
+	if ((status != 0)); then
+		# The probe never reported, so empty output means nothing. Reading it
+		# as "nothing missing" passed an interpreter that does not exist, and
+		# the hook then logged only an undated `timeout: failed to run command`
+		# line that health cannot place. One JSON line, so every line is dated.
+		printf '{"ts": "%s", "event": "missing-dependencies", "python": "%s", "missing": "%s", "detail": "the interpreter did not run (exit %s); install python3 or set ZOTERO_PROVENANCE_PYTHON"}\n' \
+			"$ts" "$py_json" "$need" "$status" >>"$log"
+		return 1
+	fi
 	if [[ -n "$missing" ]]; then
-		# The ts is load-bearing, not decoration: the health check discards any
-		# record it cannot place in time, so an event without one is invisible
-		# to the very thing meant to report it. On a fresh install with missing
-		# dependencies there may be no other record at all, and health would
-		# then stay silent forever.
-		local py_json="${py//\\/\\\\}"
-		py_json="${py_json//\"/\\\"}"
 		printf '{"ts": "%s", "event": "missing-dependencies", "python": "%s", "missing": "%s"}\n' \
-			"$(date '+%Y-%m-%dT%H:%M:%S%z')" "$py_json" "$missing" >>"$log"
+			"$ts" "$py_json" "$missing" >>"$log"
 		printf 'zotero-provenance: %s cannot import: %s\n' "$py" "$missing" >>"$log"
 		printf 'Install them for that interpreter, or set ZOTERO_PROVENANCE_PYTHON to one that has them.\n' >>"$log"
 		return 1

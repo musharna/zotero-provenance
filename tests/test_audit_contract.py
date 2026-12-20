@@ -23,7 +23,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from conftest import KnownDefect, known_defect
+from conftest import known_defect
 
 import zotero_capture.capture as capture_mod
 import zotero_capture.cli as cli
@@ -445,12 +445,6 @@ def test_search_claims_matches_the_term_literally(tmp_path):
     assert [r["claim"] for r in search_claims(db, "%")] == ["Growth was 100% after treatment."]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="search_claims hands a negative limit to SQLite, which reads LIMIT -1 as "
-    "no limit; the index's own limit rule refuses it with ValueError",
-)
 def test_search_claims_refuses_a_negative_limit_like_the_rest_of_the_index(tmp_path):
     db = tmp_path / "i.db"
     init_db(db)

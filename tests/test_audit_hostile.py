@@ -35,7 +35,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from conftest import PLUGIN_ROOT, KnownDefect, clean_env, known_defect
+from conftest import PLUGIN_ROOT, clean_env, known_defect
 from zotero_capture import cli, health, health_cli
 from zotero_capture.capture import capture_message
 from zotero_capture.claims import record_claim, search_claims
@@ -417,11 +417,6 @@ def test_a_collection_page_that_is_not_a_list_is_an_error(page):
         list(zotero.iter_collection_items(limit=2, retry_sleep_s=0))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="zotero_client.post_webpage_item returns any server-supplied key; ZOTERO_KEY_RE exists but nothing checks it",
-)
 def test_a_returned_key_that_is_not_a_zotero_key_is_refused():
     """The client chooses the item key and posts it; the key it RETURNS is read
     back from the response and stored as the row's zotero_key, then spliced
@@ -590,11 +585,6 @@ def test_a_report_title_cannot_break_out_of_its_code_span(title):
     assert _presented(title) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="canonicalize keeps userinfo, so a URL's password is POSTed into the synced Zotero library",
-)
 def test_a_password_in_a_cited_url_does_not_reach_the_library(tmp_db):
     """SECURITY.md keeps claim text out of the library "because the library
     syncs". A cited URL with credentials in its userinfo (a clone URL with a
@@ -668,16 +658,11 @@ def test_a_host_filter_does_not_widen_on_like_metacharacters(tmp_db):
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="project_slug.derive_slug finds the git root through '..' but names it lexically, so the slug is '..'",
-)
 def test_a_dot_dot_cwd_is_named_after_the_repo_it_resolves_into(tmp_path):
     """`_git_root` asks the filesystem whether `<candidate>/.git` exists, and
     the OS resolves `repo/sub/..` to `repo`, so the git root is found. Its
-    `.name` is then read from the unresolved path, which is "..": every item
-    captured from `--cwd repo/sub/../x` is tagged `project:..`."""
+    `.name` used to be read from the unresolved path, which is "..": every item
+    captured from `--cwd repo/sub/../x` was tagged `project:..`."""
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     (repo / "sub").mkdir()
@@ -686,23 +671,14 @@ def test_a_dot_dot_cwd_is_named_after_the_repo_it_resolves_into(tmp_path):
     # Positive control: the same directory spelled plainly is the repo.
     assert derive_slug(str(repo / "x"), env=env) == "repo"
 
-    with known_defect():
-        assert derive_slug(f"{repo}/sub/../x", env=env) == "repo"
+    assert derive_slug(f"{repo}/sub/../x", env=env) == "repo"
 
 
 @pytest.mark.parametrize(
     "func",
     [
         pytest.param(repo_slug, id="repo_slug"),
-        pytest.param(
-            parent_url,
-            id="parent_url",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="snapshot.parent_url calls urlsplit bare and raises on an unparseable authority",
-            ),
-        ),
+        pytest.param(parent_url, id="parent_url"),
     ],
 )
 @pytest.mark.parametrize("url", ["https://[::1", "https://[0]/a/b"], ids=["unbalanced", "not-ipv6"])
@@ -759,11 +735,6 @@ def _source_delta(tmp_path: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="source_delta: --since past date range and a bad --run-started raise tracebacks the --since validator exists to prevent",
-)
 @pytest.mark.parametrize(
     "args, flag",
     [

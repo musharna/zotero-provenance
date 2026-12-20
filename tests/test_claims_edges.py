@@ -513,3 +513,43 @@ def test_format_claims_shows_an_ordinary_row_unchanged(db) -> None:
     assert format_claims(claims_for_url(db, "https://fixturehost.org/p"), show_url=False) == [
         f"  2026-08-28 (x2)  [home] {claim}",
     ]
+
+
+def test_a_claim_is_listed_under_the_day_of_its_latest_sighting(db) -> None:
+    """The listed day is the one the sighting was filed under, not the UTC date
+    of its instant, and it moves with `last_seen`: a later sighting moves it
+    forward, an earlier one that lands late does not move it back."""
+    url = "https://fixturehost.org/p"
+
+    def seen(now: str, day: str) -> None:
+        assert record_claim(
+            db,
+            url_canonical=url,
+            claim="Ants recruit nestmates.",
+            project="home",
+            context="general",
+            origin="assistant",
+            now=now,
+            seen_date=day,
+        )
+
+    def listed() -> str:
+        (line,) = format_claims(claims_for_url(db, url), show_url=False)
+        return line
+
+    # An evening in New York: the instant's UTC date is the next day.
+    seen("2026-12-16T01:30:00+00:00", "2026-12-15")
+    assert listed() == "  2026-12-15  [home] Ants recruit nestmates."
+    # A later sighting moves the day forward with last_seen.
+    seen("2026-12-17T15:00:00+00:00", "2026-12-17")
+    assert listed() == "  2026-12-17 (x2)  [home] Ants recruit nestmates."
+    # An earlier sighting landing late leaves both where they are.
+    seen("2026-12-16T12:00:00+00:00", "2026-12-16")
+    assert listed() == "  2026-12-17 (x3)  [home] Ants recruit nestmates."
+    # A row with no recorded day (written before the day was stored) shows the
+    # date of its instant, as it always did.
+    assert _record(
+        db, "A legacy row.", url="https://fixturehost.org/old", now="2026-12-16T01:30:00+00:00"
+    )
+    (line,) = format_claims(claims_for_url(db, "https://fixturehost.org/old"), show_url=False)
+    assert line == "  2026-12-16  [home] A legacy row."

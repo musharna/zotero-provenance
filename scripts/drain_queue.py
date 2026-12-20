@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from zotero_capture.capture import capture_message  # noqa: E402
 from zotero_capture.cli import build_client  # noqa: E402
-from zotero_capture.config import _state_dir, load_config  # noqa: E402
+from zotero_capture.config import ConfigError, _state_dir, load_config  # noqa: E402
 from zotero_capture.drain import drain, format_drain_report  # noqa: E402
 from zotero_capture.sqlite_cache import RetryEntry, retry_queue_depth  # noqa: E402
 from zotero_capture.title_fetcher import build_fetch_client, fetch_title  # noqa: E402
@@ -92,7 +92,11 @@ def main() -> int:
     if args.limit is not None and args.limit < 0:
         p.error("--limit must be >= 0")
 
-    config = load_config()
+    try:
+        config = load_config()
+    except ConfigError as e:
+        print(f"{p.prog}: {e}", file=sys.stderr)
+        return 1
     db_path = config.db_path
     # From the ENVIRONMENT, as cli.py does. `_state_dir({})` resolved to the
     # production directory no matter what the caller set, so an isolated drain

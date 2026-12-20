@@ -205,6 +205,25 @@ def count_open(db_path: Path) -> int:
         conn.close()
 
 
+def open_kinds(db_path: Path) -> list[str]:
+    """Every distinct kind among ALL open incidents, sorted.
+
+    The health summary states the total open count, so its kinds must describe
+    the same set. It used to take them from the five rows it lists by id, and
+    a sixth, newer incident of another kind went unnamed.
+    """
+    conn = _connect(db_path, create=False)
+    if conn is None:
+        return []
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT kind FROM incidents WHERE status = 'open' ORDER BY kind"
+        )
+        return [row["kind"] for row in rows]
+    finally:
+        conn.close()
+
+
 def acknowledge(db_path: Path, incident_ids: list[str], *, now: str = "") -> list[str]:
     """Resolve the named incidents. Returns exactly those that existed and were open.
 

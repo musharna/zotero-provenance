@@ -29,6 +29,7 @@ from zotero_capture.health_ledger import (
     count_open,
     open_incident,
     open_incidents,
+    open_kinds,
 )
 
 CHECKER = PLUGIN_ROOT / "scripts" / "zotero_capture_health.py"
@@ -82,6 +83,29 @@ def test_acknowledging_into_a_corrupt_ledger_does_not_report_success(
         acknowledge(_corrupt(tmp_path / "bad.db"), ["a1"])
     with pytest.raises(sqlite3.DatabaseError):
         acknowledge_all(_corrupt(tmp_path / "bad2.db"))
+
+
+def test_open_kinds_names_every_open_incident_and_no_resolved_one(tmp_path: Path) -> None:
+    """The health summary's [kinds] list: all open rows, sorted, nothing acknowledged."""
+    db = _healthy(tmp_path / "ok.db")
+    for incident_id, kind in (("b2", "unverified"), ("c3", "legacy"), ("d4", "stale")):
+        open_incident(
+            db,
+            incident_id=incident_id,
+            url=f"https://fixturehost.org/{incident_id}",
+            root="/c/OLD",
+            pinned_root="/c/NEW",
+            kind=kind,
+            ts="2026-08-27T00:00:00-04:00",
+        )
+    assert open_kinds(db) == ["legacy", "stale", "unverified"], (
+        "positive control: every open kind, once each, sorted"
+    )
+    assert acknowledge(db, ["c3"]) == ["c3"]
+    assert open_kinds(db) == ["stale", "unverified"], "a resolved incident's kind was still named"
+    assert open_kinds(tmp_path / "absent.db") == []
+    with pytest.raises(sqlite3.DatabaseError):
+        open_kinds(_corrupt(tmp_path / "bad.db"))
 
 
 def test_a_missing_ledger_is_still_silence(tmp_path: Path) -> None:

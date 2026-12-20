@@ -27,7 +27,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from conftest import PLUGIN_ROOT, KnownDefect, clean_env, known_defect
+from conftest import PLUGIN_ROOT, clean_env, known_defect
 
 import zotero_capture.cli as cli
 from zotero_capture.health_ledger import open_incident
@@ -325,11 +325,6 @@ def test_empty_triage_argument_is_not_a_capture(tmp_path):
     assert proc.returncode != 0
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="a SIGTERM during --triage exits 0, so /triage reports a tag that was never added",
-)
 def test_triage_cut_off_by_sigterm_is_not_success(isolated, monkeypatch):
     _bound_index(isolated, ("https://fixturehost.org/known", "KNOWNKEY"))
     zotero = MagicMock()
@@ -349,31 +344,20 @@ def test_triage_cut_off_by_sigterm_is_not_success(isolated, monkeypatch):
 # Maintenance scripts: a missing configuration
 # ---------------------------------------------------------------------------
 
-_TRACEBACK_REASON = "a missing configuration escapes as a ConfigError traceback, not a message"
-
-
-def _xfail_traceback(name: str, argv: list[str]):
-    return pytest.param(
-        name,
-        argv,
-        marks=pytest.mark.xfail(strict=True, raises=KnownDefect, reason=_TRACEBACK_REASON),
-        id=name,
-    )
-
 
 @pytest.mark.parametrize(
     "script, argv",
     [
         pytest.param("source_delta.py", ["general"], id="source_delta.py"),
         pytest.param("show_claims.py", [], id="show_claims.py"),
-        _xfail_traceback("verify_dois.py", ["--dry-run"]),
-        _xfail_traceback("drain_queue.py", ["--dry-run"]),
-        _xfail_traceback("verify_index.py", []),
-        _xfail_traceback("retire_rows.py", []),
-        _xfail_traceback("repair_urls.py", []),
-        _xfail_traceback("snapshot_pages.py", ["--dry-run"]),
-        _xfail_traceback("backfill_titles.py", ["--dry-run"]),
-        _xfail_traceback("corroborate_github.py", []),
+        pytest.param("verify_dois.py", ["--dry-run"], id="verify_dois.py"),
+        pytest.param("drain_queue.py", ["--dry-run"], id="drain_queue.py"),
+        pytest.param("verify_index.py", [], id="verify_index.py"),
+        pytest.param("retire_rows.py", [], id="retire_rows.py"),
+        pytest.param("repair_urls.py", [], id="repair_urls.py"),
+        pytest.param("snapshot_pages.py", ["--dry-run"], id="snapshot_pages.py"),
+        pytest.param("backfill_titles.py", ["--dry-run"], id="backfill_titles.py"),
+        pytest.param("corroborate_github.py", [], id="corroborate_github.py"),
     ],
 )
 def test_missing_config_is_a_message_and_exit_one(tmp_path, script, argv):
@@ -390,6 +374,17 @@ def test_missing_config_is_a_message_and_exit_one(tmp_path, script, argv):
     assert MISSING_CONFIG in proc.stderr
     with known_defect():
         assert "Traceback" not in proc.stderr, proc.stderr
+
+
+def test_every_script_that_loads_config_is_in_the_missing_config_check():
+    """Two scripts caught ConfigError and eight did not: each main() had its own
+    copy of the guard. A new script that loads the configuration joins the list."""
+    (mark,) = test_missing_config_is_a_message_and_exit_one.pytestmark
+    covered = {param.values[0] for param in mark.args[1]}
+    loads = {p.name for p in SCRIPTS.glob("*.py") if "load_config()" in p.read_text()}
+    assert loads - covered == set()
+    # Positive control: the scan finds the scripts it is meant to find.
+    assert {"verify_dois.py", "source_delta.py"} <= loads
 
 
 # ---------------------------------------------------------------------------
@@ -441,11 +436,6 @@ def _run_verify_dois(monkeypatch, argv: list[str]) -> list[list[str]]:
     return submitted
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="verify_dois.py --limit -1 is accepted and silently drops the last DOI",
-)
 def test_verify_dois_negative_limit_is_refused(isolated, monkeypatch, capsys):
     _index_with_dois(isolated, ["10.1000/a1", "10.1000/b2", "10.1000/c3"])
     # Positive control: --limit 2 checks exactly the first two.
@@ -487,6 +477,28 @@ def test_verify_dois_exit_code_says_whether_the_check_ran(isolated, monkeypatch,
     assert verify_dois.main() == 2
     out = capsys.readouterr().out
     assert "could not check: ghostcite is not installed" in out
+
+
+def test_verify_dois_limit_zero_is_a_real_cap(isolated, monkeypatch, capsys):
+    """The negative-limit refusal stops at -1: 0 is a value someone asks for."""
+    _index_with_dois(isolated, ["10.1000/a1", "10.1000/b2"])
+    assert _run_verify_dois(monkeypatch, ["--limit", "0"]) == []
+    assert capsys.readouterr().out.endswith("DOIs found   : 2\nnothing to check\n")
+    # Positive control: no cap checks both.
+    assert _run_verify_dois(monkeypatch, []) == [["10.1000/a1", "10.1000/b2"]]
+
+
+def test_verify_dois_reads_a_missing_index_as_empty_and_does_not_create_it(
+    isolated, monkeypatch, capsys
+):
+    db = isolated / "url_index.db"
+    assert _run_verify_dois(monkeypatch, ["--dry-run"]) == []
+    assert capsys.readouterr().out == "library rows : 0\nDOIs found   : 0\n"
+    assert not db.exists(), "a read-only check created the index"
+    # Positive control: once an index exists, its rows are read.
+    _index_with_dois(isolated, ["10.1000/a1"])
+    assert _run_verify_dois(monkeypatch, ["--dry-run"]) == []
+    assert capsys.readouterr().out == "library rows : 1\nDOIs found   : 1\n"
 
 
 # ---------------------------------------------------------------------------
@@ -540,11 +552,6 @@ def test_source_delta_query_failure_is_exit_one_on_stderr(isolated, monkeypatch,
     # Positive control is test_source_delta_usage_errors' first call.
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="source_delta.py --run-started with a non-ISO date crashes with a ValueError traceback",
-)
 def test_source_delta_bad_run_started_is_a_usage_error(isolated, monkeypatch, capsys):
     rc, _ = _source_delta(monkeypatch, ["lit", "--run-started", "2026-05-01"])
     assert rc == 0

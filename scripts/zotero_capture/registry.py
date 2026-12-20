@@ -21,6 +21,7 @@ path on an `exec` line.
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -48,6 +49,24 @@ def _canonical(path: Path) -> Path | None:
     try:
         return path.resolve()
     except _UNRESOLVABLE:
+        return None
+
+
+def _install_root(raw: str) -> Path | None:
+    """The directory an `installPath` names, resolved, or None.
+
+    The registry is UTF-8 text written by Node, whose paths are the UTF-8 bytes
+    of their strings; the shell trampoline `cd`s to exactly the bytes `jq -r`
+    prints. `Path(raw)` would instead encode with the locale's filesystem codec:
+    under LANG=C a non-ASCII path cannot be encoded at all, and under Latin-1 it
+    names different bytes. `os.fsdecode` of the UTF-8 bytes is the name
+    `os.listdir` gives that directory under any locale, and `raw` itself under
+    a UTF-8 one.
+    """
+    try:
+        return _canonical(Path(os.fsdecode(raw.encode("utf-8"))))
+    except _UNRESOLVABLE:
+        # A lone surrogate (a JSON `\ud800` escape) has no UTF-8 bytes.
         return None
 
 
@@ -98,7 +117,11 @@ def resolve_pinned(
     if registry_path is None:
         registry_path = REGISTRY_PATH
     try:
-        data = json.loads(Path(registry_path).read_text())
+        # JSON on disk is UTF-8 (RFC 8259) and Claude Code writes it unescaped,
+        # so the locale codec would turn a non-ASCII installPath into a decode
+        # error under LANG=C. Invalid UTF-8 is still a ValueError below. The
+        # paths in it reach the filesystem through `_install_root`.
+        data = json.loads(Path(registry_path).read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         # RecursionError is not a ValueError: `json.loads` raises it on nesting
         # deeper than the interpreter's limit, which is still valid JSON.
@@ -137,7 +160,7 @@ def resolve_pinned(
                 return None, None
             # A path that cannot be resolved names no root. Skipping it costs
             # only this entry, and matches the shell, whose `cd` fails on it.
-            path = _canonical(Path(raw))
+            path = _install_root(raw)
             if path is None:
                 continue
             candidates.append((path, _parse_when(entry)))

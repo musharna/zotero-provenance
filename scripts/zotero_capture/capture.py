@@ -129,6 +129,18 @@ def _is_generated_report(message: str, origin: str) -> bool:
     return origin == "assistant" and message.lstrip().startswith(NO_CAPTURE_MARKER)
 
 
+def _as_utc(moment: datetime) -> datetime:
+    """Place a claim stamp, or the clock it is judged by, on the UTC timeline.
+
+    `reserve_url` stores whatever `now` it is handed, so a caller's naive clock
+    leaves a naive stamp on disk, and naive minus aware is a TypeError. Every
+    writer in this package stamps UTC, so a naive value is read as UTC.
+    """
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
+
+
 def _resolve_claim(
     row: dict,
     *,
@@ -148,6 +160,12 @@ def _resolve_claim(
     A claim younger than STALE_CLAIM_S is left strictly alone. That is another
     session's POST still in flight, inside the worker's own deadline, and
     questioning it is how two items get created for one URL.
+
+    "Younger" is a distance in either direction. A stamp ahead of `now` by
+    less than STALE_CLAIM_S is a claim taken after a frozen `now` within one
+    run (which lasts at most the worker's deadline); one further ahead was
+    written by a clock that was wrong, has no age, and is questioned like an
+    old one rather than trusted as in flight until the wall clock catches up.
     """
     claimed_at = row.get("claimed_at") or ""
     pending_key = row.get("pending_key") or ""
@@ -155,10 +173,10 @@ def _resolve_claim(
         # Predates the recoverable protocol; nothing to ask Zotero about.
         return row
     try:
-        age = (now - datetime.fromisoformat(claimed_at)).total_seconds()
+        age = (_as_utc(now) - _as_utc(datetime.fromisoformat(claimed_at))).total_seconds()
     except ValueError:
         return row
-    if age < STALE_CLAIM_S:
+    if abs(age) < STALE_CLAIM_S:
         return row
     if zotero.item_exists(pending_key):
         logger.info("recovered %s: item %s exists, completing claim", url, pending_key)
@@ -347,6 +365,7 @@ def capture_message(
                 context=context or DEFAULT_CONTEXT,
                 origin=origin,
                 now=now.isoformat(),
+                seen_date=today.isoformat(),
             ):
                 result.claims_recorded += 1
         except Exception as e:

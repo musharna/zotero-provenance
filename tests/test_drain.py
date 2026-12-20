@@ -500,7 +500,13 @@ def test_the_report_explains_abandonment_only_when_there_was_some() -> None:
 
     assert "no longer queued" not in quiet
     assert f"would abandon: {A}" in loud
-    assert "no longer queued" in loud
+    # A dry run removed nothing, so it must not say the entries are gone.
+    assert "no longer queued" not in loud
+    assert "Nothing was removed." in loud
+    live = "\n".join(
+        format_drain_report(DrainResult(abandoned=1, abandoned_urls=[A]), dry_run=False)
+    )
+    assert "no longer queued" in live
 
 
 def test_a_live_abandonment_is_logged_with_its_last_error(db: Path, caplog) -> None:

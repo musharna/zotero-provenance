@@ -355,7 +355,9 @@ def test_post_webpage_item_rejects_a_body_that_names_no_created_key(body, match)
     with pytest.raises(ZoteroError, match=match):
         c.post_webpage_item(url_canonical="https://e.org/", title="t", access_date="d", tags=[])
     ok = _client(lambda req: httpx.Response(200, json={"successful": {"0": {"key": KEY}}}))
-    assert ok.post_webpage_item(url_canonical="https://e.org/", title="t", access_date="d", tags=[])
+    assert ok.post_webpage_item(
+        url_canonical="https://e.org/", title="t", access_date="d", tags=[], item_key=KEY
+    )
 
 
 def test_listing_errors_are_zotero_errors_and_a_retry_backs_off(monkeypatch):

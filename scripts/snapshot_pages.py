@@ -30,7 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from zotero_capture.cli import build_client  # noqa: E402
-from zotero_capture.config import load_config  # noqa: E402
+from zotero_capture.config import ConfigError, load_config  # noqa: E402
 from zotero_capture.snapshot import (  # noqa: E402
     format_snapshot_report,
     format_verify_report,
@@ -145,7 +145,11 @@ def main() -> int:
         except ValueError as e:
             p.error(f"--only-host: {e}")
 
-    config = load_config()
+    try:
+        config = load_config()
+    except ConfigError as e:
+        print(f"{p.prog}: {e}", file=sys.stderr)
+        return 1
     db_path = config.db_path
 
     # Read per page inside the loop: `hashed_at` is when THAT page was read,

@@ -208,8 +208,43 @@ def test_prior_runs_outside_the_window_are_not_counted_as_in_it():
         since_days=90,
     )
     assert "**Prior runs in window:** 1 (2026-04-29)" in report
-    # The item's own history is not the window's, and still shows in full.
-    assert "seen 2× (2025-01-01, 2026-05-05)" in report
+    # Nor in the item's own bucket: in a 90-day report it first surfaced today.
+    assert "- **`P`** — `https://fixturehost.org/p` — first surfaced today" in report
+
+
+def test_a_sighting_before_the_window_is_not_part_of_an_items_history():
+    """bucket_items counted every `seen:` date, so a 2025 sighting moved an item
+    a 90-day report should call Persisting into Recurring, and its details
+    quoted that sighting as if the window held it."""
+    tags = ["seen:2025-01-01", "seen:2026-04-29", "seen:2026-05-05"]
+    recurring = ["seen:2025-01-01", "seen:2026-04-16", "seen:2026-04-29", "seen:2026-05-05"]
+    items = [
+        _item("P", "https://fixturehost.org/p", "P", tags),
+        _item("R", "https://fixturehost.org/r", "R", recurring),
+    ]
+    report = _report(items, since_days=90)
+    assert "### Persisting (1)" in report
+    assert "seen 2× (2026-04-29, 2026-05-05)" in report
+    assert "seen 3× over 19 days" in report
+    assert "2025-01-01" not in report
+    # Positive control: a window that reaches 2025 counts that sighting.
+    wide = _report(items, since_days=10**6)
+    assert "### Persisting" not in wide
+    assert "### Recurring (untriaged) (2)" in wide
+    assert "seen 3× over 489 days" in wide
+    assert "seen 4× over 489 days" in wide
+
+
+def test_the_widest_window_reaches_year_one_and_no_further():
+    """`--since` past the calendar raised OverflowError; it is now a message."""
+    import source_delta
+
+    widest = (date.max - date.min).days
+    assert source_delta.window_start(f"{widest}d", date.max) == date.min
+    assert source_delta.window_start("0d", RUN) == RUN
+    with pytest.raises(SystemExit) as exc:
+        source_delta.window_start(f"{widest + 1}d", date.max)
+    assert exc.value.code == f"--since {widest + 1}d reaches back past year 1 from 9999-12-31"
 
 
 def test_the_window_boundary_day_is_inside_the_window():

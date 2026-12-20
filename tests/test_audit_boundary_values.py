@@ -37,7 +37,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from conftest import KnownDefect, known_defect
+from conftest import known_defect
 
 from zotero_capture import health_cli
 from zotero_capture.backfill import backfill
@@ -106,12 +106,6 @@ def _refused(call, *exc_types):
 # --- snapshot.stable_similarity: the exact/estimated switch at SKETCH_SIZE ----
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="stable_similarity sizes the bottom-k window by the SMALLER sketch, so a "
-    "128-value sketch against a 10-value subset of it scores 1.0 instead of 10/128",
-)
 def test_similarity_does_not_jump_when_the_stored_sketch_reaches_sketch_size():
     """One more chunk in the stored document must not turn 0.08 into 1.0.
 
@@ -275,12 +269,6 @@ def _snapshot_after_a_429(db: Path, sleep_s: float):
     return sleeps, fetched
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="_HostPacer.wait returns before stamping the host when the interval is 0, so "
-    "with sleep_s=0 the request right after a 429 goes out with no delay",
-)
 def test_a_429_delays_the_next_request_when_the_base_interval_is_zero(tmp_path):
     """sleep_s=0 is snapshot()'s default. `penalise` has a 1.0 s floor for exactly
     this case, but `wait` returned early for the 429'd request without stamping
@@ -299,12 +287,6 @@ def test_a_429_delays_the_next_request_when_the_base_interval_is_zero(tmp_path):
         assert sleeps == [1.0], f"after a 429 the next request waited {sleeps}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="a negative or NaN sleep_s disables 429 backoff: penalise floors the penalty "
-    "at sleep_s itself, so max(0, -1) and max(0, nan) both leave it at 0",
-)
 @pytest.mark.parametrize("sleep_s", [-1.0, math.nan], ids=["negative", "nan"])
 def test_a_429_is_never_ignored_whatever_the_base_interval(tmp_path, sleep_s):
     """`snapshot_pages.py --sleep -1` and `--sleep nan` both parse. Either the
@@ -545,12 +527,6 @@ def test_a_sub_hour_window_is_not_reported_as_zero_hours():
 # --- url_processing: ports, trailing dots, DOI digit counts -------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="canonicalize tests `if parts.port:`, so port 0 is falsy and dropped: "
-    "https://site.org:0/page is stored as https://site.org/page, a different address",
-)
 def test_canonicalize_keeps_port_zero():
     """extract_urls and is_storable_url accept ":0" (it parses, 0-65535), so a
     cited ":0" URL reaches canonicalize -- which rewrites it to the default port,

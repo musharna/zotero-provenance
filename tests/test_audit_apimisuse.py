@@ -363,11 +363,6 @@ def test_move_url_refuses_misuse_before_any_request(tmp_db: Path) -> None:
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="ZoteroClient.add_tags(key, 'tag') writes one tag per character to the item",
-)
 def test_add_tags_given_one_string_does_not_write_its_characters() -> None:
     fake = FakeZotero()
     fake.add(KEY, _item())
@@ -388,11 +383,6 @@ def test_add_tags_given_one_string_does_not_write_its_characters() -> None:
         assert written in (set(), {"project:home"}), f"wrote {sorted(written)}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="ZoteroClient.post_webpage_item(tags='tag') creates the item with one tag per character",
-)
 def test_post_webpage_item_given_one_string_does_not_post_its_characters() -> None:
     fake = FakeZotero()
     client = fake.client()
@@ -422,11 +412,6 @@ def test_post_webpage_item_given_one_string_does_not_post_its_characters() -> No
         assert posted in ([], ["seen:2026-12-15"]), f"posted {posted}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="sqlite_cache.queue_pending_tags(db, url, 'tag') queues one tag per character",
-)
 def test_queue_pending_tags_given_one_string_does_not_queue_its_characters(tmp_db: Path) -> None:
     init_db(tmp_db)
 
@@ -486,14 +471,6 @@ def test_capture_given_a_datetime_for_today_does_not_write_a_timestamp(tmp_db: P
     assert first_seen == {"2026-12-15"}, f"first_seen {sorted(first_seen)}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason=(
-        "capture_message(now=<naive datetime>) stores a naive claimed_at; every later "
-        "capture of that URL fails 'unexpected' in _resolve_claim and the claim never settles"
-    ),
-)
 def test_a_claim_taken_with_a_naive_now_can_still_be_settled(tmp_db: Path) -> None:
     fake = FakeZotero()
     later = datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc)
@@ -541,14 +518,6 @@ def test_a_claim_taken_with_a_naive_now_can_still_be_settled(tmp_db: Path) -> No
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason=(
-        "re-entering one OperationJournal reuses its op_id, so an interrupted second run "
-        "reads as ended and unfinished_operations never reports it"
-    ),
-)
 def test_a_journal_reused_for_a_second_run_still_reports_that_run_interrupted(
     tmp_db: Path,
 ) -> None:
@@ -579,14 +548,6 @@ def test_a_journal_reused_for_a_second_run_still_reports_that_run_interrupted(
         assert [(o["last_target"], o["steps"]) for o in unfinished] == [("K2", 1)], unfinished
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason=(
-        "OperationJournal.step() works without __enter__, so prune/apply_repair given an "
-        "un-entered journal record steps with no start and a killed pass is never reported"
-    ),
-)
 def test_a_pass_given_an_unentered_journal_is_still_reported_when_killed(tmp_db: Path) -> None:
     excluded = "http://localhost/admin"
     assert is_excluded(excluded)
