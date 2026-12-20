@@ -1,7 +1,7 @@
 """Audit: hidden shared state between calls and between tests.
 
-Covers the process-global and per-call state the package keeps: the per-process
-schema cache in `sqlite_cache`, the registry path bound at import, the
+Covers the process-global and per-call state the package keeps: the schema
+`sqlite_cache` once cached per process by path, the registry path bound at import, the
 `ZOTERO_API_BASE` read, the injectable `env` mappings in `config` and
 `project_slug`, the per-call title memo in `ZoteroClient.add_tags`, the
 module-level linkify and markdown singletons, and what `cli.main()` leaves
@@ -26,9 +26,9 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
-from conftest import KnownDefect, known_defect
+from conftest import known_defect
 
-from zotero_capture import cli, registry, sqlite_cache, staleness
+from zotero_capture import cli, registry, staleness
 from zotero_capture import health_cli
 from zotero_capture.capture import capture_message
 from zotero_capture.config import ConfigError, _state_dir, load_config
@@ -52,7 +52,7 @@ SEEN = date(2026, 5, 5)
 URL = "https://fixturehost.org/a"
 
 
-# --- sqlite_cache._SCHEMA_READY: a per-process cache keyed by path spelling ---
+# --- sqlite_cache._connect: the schema is ensured for the file it opens -------
 
 
 def _seed(db: Path) -> None:
@@ -95,15 +95,6 @@ class closing_raw:
         self.conn.close()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason=(
-        "sqlite_cache._connect skips the schema for any path string it has seen "
-        "in this process, so a deleted, replaced or cwd-relative index is read "
-        "without its tables/columns"
-    ),
-)
 @pytest.mark.parametrize(
     ("mutate", "surviving_key"),
     [(_delete, None), (_replace_with_legacy, "KEYAAAAA"), (_relative_after_chdir, None)],
@@ -137,16 +128,14 @@ def test_the_schema_is_ensured_for_the_file_not_for_the_spelling(
 
 
 def test_a_never_seen_path_gets_its_schema_without_init_db(tmp_path: Path) -> None:
-    """The working half of the cache: a NEW spelling is never suppressed, and
-    reopening an intact index keeps its rows (the migrations are not re-run
-    destructively)."""
+    """The working half: a NEW path is never suppressed, and reopening an intact
+    index keeps its rows (the migrations are not re-run destructively)."""
     seeded = tmp_path / "seeded.db"
     _seed(seeded)
     fresh = tmp_path / "fresh.db"
-    assert str(fresh) not in sqlite_cache._SCHEMA_READY
+    assert not fresh.exists()
 
     assert lookup_url(fresh, URL) is None  # no init_db: _connect built it
-    assert str(fresh) in sqlite_cache._SCHEMA_READY
     insert_url(fresh, URL, "KEYBBBBB", SEEN)
     assert lookup_url(fresh, URL)["zotero_key"] == "KEYBBBBB"
     assert lookup_url(seeded, URL)["zotero_key"] == "KEYAAAAA"

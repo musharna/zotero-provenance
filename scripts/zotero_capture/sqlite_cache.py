@@ -218,12 +218,6 @@ class URLCacheRow(TypedDict):
     claimed_at: str
 
 
-# Which index files this PROCESS has already brought up to date. Per process,
-# not per connection: the schema cannot go stale underneath a running tool, and
-# a hook that opens the index a dozen times pays for it once.
-_SCHEMA_READY: set[str] = set()
-
-
 def _apply_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
     for statement in MIGRATIONS:
@@ -248,6 +242,15 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     Writing that call into the other six scripts would be one rule kept in eight
     places, and the ninth tool would omit it. Ensuring it HERE removes the step
     that can be skipped: there is no way to open this index and see a stale one.
+
+    It runs on EVERY open, because only the file can say whether its schema is
+    current. A per-process set of path strings once stood in for the answer,
+    and a path is not a file: an index deleted ("delete this index to rebuild
+    it"), restored from an older copy, or a relative path after a chdir all kept
+    the remembered string, and were read with no tables or a missing column
+    until the process exited. On an index that is already current this costs
+    one read transaction (the CREATEs find their tables, the ALTERs fail as
+    duplicates before writing) and takes no write lock.
     """
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path, isolation_level=None)
@@ -260,10 +263,7 @@ def _connect(db_path: Path) -> sqlite3.Connection:
         # the write lock instead of raising "database is locked" immediately.
         conn.execute("PRAGMA busy_timeout = 5000")
         conn.create_function(_HOST_IN_SCOPE, 2, _host_in_scope, deterministic=True)
-        key = str(db_path)
-        if key not in _SCHEMA_READY:
-            _apply_schema(conn)
-            _SCHEMA_READY.add(key)
+        _apply_schema(conn)
     except BaseException:
         conn.close()
         raise

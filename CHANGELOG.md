@@ -425,6 +425,19 @@ All five reproduced on master as strict-xfail tests before anything changed.
   moved with the hook's working directory. The XDG spec says to ignore it, and
   the default under `HOME` is now used instead.
 
+### A deleted or restored index was opened without its tables until the process exited
+
+`_connect` remembered, per process, which path strings it had already brought
+up to date, and skipped the schema for any string it had seen. A path is not a
+file: an index deleted as `bind_identity`'s refusal says to ("delete this index
+to rebuild it"), an older copy restored over the live one, or a relative path
+after a chdir all kept the remembered string, and every read failed with
+`no such table: url_index` or `no such column: final_url` until the process
+exited. Reproduced on master by the strict xfails in `test_audit_sharedstate.py`
+and `test_audit_persistence.py`. The schema is now ensured on every open; on an
+index that is already current that is one read transaction (about 80 µs
+measured) and takes no write lock.
+
 ### A bare URL over 10,000 characters was filed as a prefix of itself
 
 linkify-it-py 2.2.1 bounds each match at 10,000 characters past the scheme, and
