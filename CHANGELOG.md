@@ -109,6 +109,12 @@ Read the index for *what changed*; read the entry for *why*.
   one new item. A queued retry in the plain spelling is written in the new one.
 - **A capital non-ASCII letter in a link's host made an address that does not
   exist** (`MÜNCHEN.de` became `xn--mnchen-psa.de`). It is lowercased first.
+- **`repair_urls.py` no longer rewrites an address that really ends in `**` or `)`.**
+  Both are legal, and since 0.11.0 a stored one is what was cited, but the pass
+  stripped them from every row. It now does so only for rows first seen before
+  2026-08-22, when 0.11.0 came out. Behavior change: a row damaged after that
+  date by an older install stays as it is. An ending no address can hold (a pipe,
+  a backslash, a terminal escape) is still removed whatever the date.
 - **An unexpected capture failure names its exception type**, in the log and in
   `capture.log`: `KeyError: 'key'`, not `'key'`.
 

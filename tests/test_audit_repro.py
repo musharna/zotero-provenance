@@ -719,7 +719,7 @@ _PROBE = textwrap.dedent(
                                    refused_by={"z.org": 2}, gone_at={"b.org": 1, "a.org": 1})
     out["snapshot_report"] = snapshot.format_snapshot_report(snap, dry_run=False)
 
-    rows = [{"url_canonical": u, "zotero_key": k} for u, k in (
+    rows = [{"url_canonical": u, "zotero_key": k, "first_seen": "2026-08-01"} for u, k in (
         ("https://*.b.org/*", "AAAAAAA4"), ("https://c.org/p**", "AAAAAAA5"),
         ("https://c.org/p", "AAAAAAA3"), ("https://d.org/q**", ""))]
     out["repair_plan"] = [[s.url, s.zotero_key, s.action, s.corrected, s.reason]

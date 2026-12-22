@@ -225,7 +225,13 @@ def test_read_rows_returns_the_columns_the_planner_needs(tmp_path: Path) -> None
     _insert(db, TEMPLATE, "", pending_key="P1")
 
     assert retire_rows._read_rows(db) == [
-        {"url_canonical": TEMPLATE, "zotero_key": "", "pending_key": "P1", "claimed_at": ""}
+        {
+            "url_canonical": TEMPLATE,
+            "zotero_key": "",
+            "pending_key": "P1",
+            "claimed_at": "",
+            "first_seen": "2026-01-01",
+        }
     ]
 
 

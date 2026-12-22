@@ -49,7 +49,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .opjournal import OperationJournal
-from .repair import repaired_url
+from .repair import repair_for_row, repaired_url
 from .url_processing import (
     EXCLUDE_HOSTS_EXACT,
     EXCLUDE_INFRA_HOSTS,
@@ -94,9 +94,12 @@ POLICY = "policy"
 RESOLVES_IN_CONTEXT = frozenset({"localhost", "local", "onion", "internal", "arpa"})
 
 
-def classify(url: str) -> tuple[str, str]:
-    """Return (tier, reason) for a row, or ("", "") to leave it alone."""
-    if repaired_url(url):
+def classify(url: str, first_seen: str | None = None) -> tuple[str, str]:
+    """Return (tier, reason) for a row, or ("", "") to leave it alone.
+
+    Without `first_seen`, a row repair might take is left to it.
+    """
+    if repaired_url(url) if first_seen is None else repair_for_row(url, first_seen):
         return "", ""  # repair has a real address to recover; not ours to judge
     if PLACEHOLDER_RE.search(url):
         return HARD, "template placeholder, not an address"
@@ -190,7 +193,7 @@ def plan_retire(rows: list[dict], *, include_policy: bool = False) -> list[Retir
     for row in rows:
         if not row["zotero_key"] and row.get("pending_key"):
             continue
-        tier, reason = classify(row["url_canonical"])
+        tier, reason = classify(row["url_canonical"], row.get("first_seen"))
         if not reason:
             continue
         if tier == POLICY and not include_policy:

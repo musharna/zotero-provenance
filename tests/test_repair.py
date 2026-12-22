@@ -19,7 +19,7 @@ from zotero_capture.repair import correct_url, plan_repair, repaired_url
 
 
 def _row(url: str, key: str = "KEY1") -> dict:
-    return {"url_canonical": url, "zotero_key": key}
+    return {"url_canonical": url, "zotero_key": key, "first_seen": "2026-08-01"}
 
 
 @pytest.mark.parametrize(
@@ -292,7 +292,7 @@ def test_a_merge_is_refused_when_the_survivor_has_no_item(tmp_path):
             "INSERT INTO url_index (url_canonical, zotero_key, first_seen, last_seen)"
             " VALUES ('https://h.example/path|', 'BADITEM', '2026-01-01', '2026-01-01')"
         )
-        rows = [dict(r) for r in conn.execute("SELECT url_canonical, zotero_key FROM url_index")]
+        rows = [dict(r) for r in conn.execute("SELECT * FROM url_index")]
 
     class _Zotero:
         def __init__(self):
@@ -353,7 +353,7 @@ def test_a_merge_refused_at_the_trash_leaves_the_survivor_s_tags_alone(tmp_path)
             "INSERT INTO url_index (url_canonical, zotero_key, first_seen, last_seen)"
             " VALUES ('https://h.example/path|', 'BADITEM', '2026-01-01', '2026-01-01')"
         )
-        rows = [dict(r) for r in conn.execute("SELECT url_canonical, zotero_key FROM url_index")]
+        rows = [dict(r) for r in conn.execute("SELECT * FROM url_index")]
 
     class _Zotero:
         def __init__(self):
@@ -404,7 +404,7 @@ def test_a_merge_still_happens_when_the_survivor_is_a_real_item(tmp_path):
             "INSERT INTO url_index (url_canonical, zotero_key, first_seen, last_seen)"
             " VALUES ('https://h.example/path|', 'BADITEM', '2026-01-01', '2026-01-01')"
         )
-        rows = [dict(r) for r in conn.execute("SELECT url_canonical, zotero_key FROM url_index")]
+        rows = [dict(r) for r in conn.execute("SELECT * FROM url_index")]
 
     class _Zotero:
         def __init__(self):

@@ -60,7 +60,7 @@ def _index(tmp_path: Path, rows) -> Path:
 
 def _rows(db: Path) -> list[dict]:
     with closing(_connect(db)) as conn:
-        return [dict(r) for r in conn.execute("SELECT url_canonical, zotero_key FROM url_index")]
+        return [dict(r) for r in conn.execute("SELECT * FROM url_index")]
 
 
 def _index_contents(db: Path) -> dict[str, str]:
@@ -134,7 +134,9 @@ def test_a_tail_after_the_bold_run_is_repaired_not_retired(damaged, recovered):
     strips is what caused the damage, applied here too and was not followed.
     """
     assert repaired_url(damaged) == recovered
-    steps = plan_repair([{"url_canonical": damaged, "zotero_key": "K1"}])
+    steps = plan_repair(
+        [{"url_canonical": damaged, "zotero_key": "K1", "first_seen": "2026-08-01"}]
+    )
     assert [(s.action, s.corrected) for s in steps] == [("rewrite", recovered)]
     assert classify(damaged) == ("", ""), "retire must leave a repairable row to repair"
 
@@ -486,7 +488,11 @@ def test_plan_invariants_hold_over_every_mix_of_damaged_rows(base):
     variants = [base + suffix for suffix in SUFFIXES[:40]]
     for i in range(len(variants)):
         rows = [
-            {"url_canonical": u, "zotero_key": f"K{j}" if j % 7 else ""}
+            {
+                "url_canonical": u,
+                "zotero_key": f"K{j}" if j % 7 else "",
+                "first_seen": "2026-08-01",
+            }
             for j, u in enumerate(variants[i:] + variants[:i])
         ]
         _plan_invariants(rows, plan_repair(rows))
