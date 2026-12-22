@@ -57,10 +57,10 @@ The hash is stored in the index and stamped onto the Zotero item's `extra` field
 `Content-SHA256: …` — `extra` because the live API says `webpage` has no `archive` or
 `archiveLocation` field. Other `extra` lines are preserved.
 
-Two things worth knowing. **The hash covers the complete document or it is not
-recorded**: a page over 5 MB is reported and skipped rather than hashed to its first few
-megabytes, because a prefix hash compares equal for two long documents that differ after
-the cap — a false negative in exactly the case the hash exists to catch. And **a verify
+Two things worth knowing. **The hash says how much it covers**: a page over 32 MiB is
+hashed to its first 32 MiB and recorded as partial, and when such a page matches, verify
+reports "prefix agreed", never "unchanged", because two long documents can differ only
+after the cap. And **a verify
 pass never rewrites a stored hash**: that hash is the evidence of what was consulted, and
 replacing it with what the page says today would destroy the finding at the moment it was
 made.
