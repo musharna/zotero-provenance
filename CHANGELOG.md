@@ -99,6 +99,19 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### One non-English address was two items, depending on how it was cited
+
+- **Non-ASCII is stored encoded, however it was cited.** `[München](…/wiki/München)`
+  was stored as `…/wiki/M%C3%BCnchen` and a bare `…/wiki/München` as typed, so one
+  source became two items; `https://münchen.de` split the same way. Capture now
+  writes both as `%C3%BC` and `xn--mnchen-3ya.de`. Behavior change: a row already
+  stored in the plain spelling is left alone, so citing that address again creates
+  one new item. A queued retry in the plain spelling is written in the new one.
+- **A capital non-ASCII letter in a link's host made an address that does not
+  exist** (`MÜNCHEN.de` became `xn--mnchen-psa.de`). It is lowercased first.
+- **An unexpected capture failure names its exception type**, in the log and in
+  `capture.log`: `KeyError: 'key'`, not `'key'`.
+
 ### A timed-out Zotero write, or a deadline after the POST, was never retried
 
 Ten capture defects pinned by the audit suites, each reproduced as a strict

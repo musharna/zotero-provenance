@@ -379,7 +379,7 @@ CASES = list(_cases())
 def _build(db: Path, kinds: list[str]) -> dict[str, str]:
     by_url = {}
     for i, kind in enumerate(kinds):
-        url = f"https://fixturehost.org/p{i}/ü?q={i}"
+        url = f"https://fixturehost.org/p{i}/%C3%BC?q={i}"
         _enqueue(db, url, attempts=RETRY_MAX_ATTEMPTS if kind == "abandon" else 1, first=i)
         by_url[url] = kind
     return by_url

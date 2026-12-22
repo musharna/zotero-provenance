@@ -380,7 +380,7 @@ BASES = [
     "https://en.wikipedia.org/wiki/Aestivation_(botany)",
     "https://foo.example.org/release_",
     "https://www.example.org/s?q=a+b",
-    "https://de.wikipedia.org/wiki/Straße",
+    "https://de.wikipedia.org/wiki/Stra%C3%9Fe",
     "https://www.example.org/a/b/c.pdf",
     "http://www.example.org:8080/x",
     "https://[2606:4700::1111]",
@@ -411,6 +411,14 @@ def test_damage_of_any_known_kind_repairs_back_to_the_address(base):
     for suffix in SUFFIXES:
         damaged = base + suffix
         assert repaired_url(damaged) == ("" if not suffix else base), repr(damaged)
+
+
+def test_a_row_stored_in_the_plain_spelling_is_rewritten_only_when_it_is_damaged():
+    """Capture stored non-ASCII as typed until it was encoded. Those rows are not
+    damage, so the pass leaves them; one it repairs anyway takes today's form."""
+    plain = "https://de.wikipedia.org/wiki/Straße"
+    assert repaired_url(plain) == ""
+    assert repaired_url(plain + "**") == "https://de.wikipedia.org/wiki/Stra%C3%9Fe"
 
 
 @pytest.mark.parametrize("stem", BASES + NOT_ADDRESSES)

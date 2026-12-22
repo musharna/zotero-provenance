@@ -15,7 +15,7 @@ from markdown_it import helpers as _md_helpers
 from markdown_it.common.utils import UNESCAPE_ALL_RE, replaceEntityPattern
 from markdown_it.rules_inline import entity as _md_entity
 from types import SimpleNamespace
-from urllib.parse import SplitResult, unquote, unquote_plus, urlsplit, urlunsplit
+from urllib.parse import SplitResult, quote, unquote, unquote_plus, urlsplit, urlunsplit
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
@@ -325,12 +325,19 @@ PRIVATE_RANGES = [
 ]
 
 
+_NON_ASCII_RE = re.compile(r"[^\x00-\x7f]+")
+_SURROGATE_RE = re.compile("[\ud800-\udfff]")
+
+
 def canonicalize(raw: str) -> str:
     """Apply spec D7: lowercase host, strip fragment, strip trailing slash, drop tracking params.
 
     Userinfo is dropped too: it is a credential, not part of what was cited.
+    Non-ASCII is written in its encoded form ("%C3%BC", "xn--..."): the parser
+    hands a link destination over that way and prose as typed, so one source
+    cited both ways was two items.
 
-    Byte-preserving except for the five things it is asked to change. It used to
+    Byte-preserving except for the six things it is asked to change. It used to
     undo one layer of "&amp;" escaping here as well, so that a URL lifted out of
     rendered markup deduped against the same source written plainly. That belongs
     to the parser, not here: a literal "&amp;" is legal URL data, and nothing at
@@ -349,7 +356,7 @@ def canonicalize(raw: str) -> str:
         return raw
     parts = urlsplit(raw)
     host = parts.hostname or ""
-    netloc = host.lower()
+    netloc = _ascii_host(host.lower())
     # urlsplit strips the brackets off an IPv6 literal, and putting the bare
     # address back produces a netloc whose colons read as a port separator.
     if ":" in netloc:
@@ -367,7 +374,37 @@ def canonicalize(raw: str) -> str:
         path = path.rstrip("/")
     elif path == "/":
         path = ""
-    return urlunsplit((parts.scheme.lower(), netloc, path, _drop_tracking_params(parts.query), ""))
+    query = _percent_encode_non_ascii(_drop_tracking_params(parts.query))
+    return urlunsplit((parts.scheme.lower(), netloc, _percent_encode_non_ascii(path), query, ""))
+
+
+def _ascii_host(host: str) -> str:
+    """`host` in the punycode form DNS and the parser use, or as it came when
+    IDNA refuses it: is_excluded() drops such a host, and this must not raise.
+
+    A punycode label is decoded first, because the parser encodes a host without
+    lowercasing it: "MÜNCHEN.de" as a link destination is "xn--MNCHEN-psa.de",
+    which no resolver knows, where "münchen.de" is "xn--mnchen-3ya.de".
+    """
+    if host.isascii() and "xn--" not in host:
+        return host
+    try:
+        written = ".".join(
+            label[4:].encode("ascii").decode("punycode") if label.startswith("xn--") else label
+            for label in host.split(".")
+        )
+        return idna.encode(written.lower(), uts46=True).decode("ascii")
+    except Exception:
+        return host
+
+
+def _percent_encode_non_ascii(text: str) -> str:
+    """Encode the non-ASCII characters only; every ASCII byte stays as cited."""
+    return _NON_ASCII_RE.sub(
+        # Half a surrogate pair has no UTF-8 form; the parser writes U+FFFD too.
+        lambda m: quote(_SURROGATE_RE.sub("\ufffd", m.group())),
+        text,
+    )
 
 
 def _drop_tracking_params(query: str) -> str:

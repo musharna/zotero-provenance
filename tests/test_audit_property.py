@@ -308,26 +308,11 @@ def test_every_url_capture_stores_is_left_alone_by_repair_and_retire(message, st
     "url",
     [
         "https://en.wikipedia.org/wiki/Aestivation_(botany)",
-        pytest.param(
-            "https://de.wikipedia.org/wiki/München",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="a link destination is percent-encoded by markdown-it, prose is not: "
-                "one non-ASCII source becomes two Zotero items",
-            ),
-            id="non-ascii-path",
-        ),
-        pytest.param(
-            "https://münchen.fixturehost.org/stadt",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="a link destination's IDN host is punycoded by markdown-it, prose is not: "
-                "one source becomes two Zotero items",
-            ),
-            id="idn-host",
-        ),
+        pytest.param("https://de.wikipedia.org/wiki/München", id="non-ascii-path"),
+        pytest.param("https://fixturehost.org/s?q=é&x=a%20b", id="non-ascii-query"),
+        pytest.param("https://münchen.fixturehost.org/stadt", id="idn-host"),
+        pytest.param("https://MÜNCHEN.fixturehost.org/stadt", id="idn-host-upper-case"),
+        pytest.param("https://faß.fixturehost.org/a", id="idn-host-sharp-s"),
     ],
 )
 def test_a_link_and_a_bare_citation_of_one_source_share_one_item(db, library, url):
@@ -343,9 +328,9 @@ def test_a_link_and_a_bare_citation_of_one_source_share_one_item(db, library, ur
         first = _capture(f"See [the article]({url}) for figures.", db=db, zotero=z)
         second = _capture(f"Also {url} for maps.", db=db, zotero=z)
 
-    with known_defect():
-        assert (first.urls_new, second.urls_new, second.urls_recurring) == (1, 0, 1)
-        assert len(library.posted_urls) == 2
+    assert (first.urls_new, second.urls_new, second.urls_recurring) == (1, 0, 1)
+    assert len(library.posted_urls) == 2
+    assert library.posted_urls[1].isascii()
 
 
 def test_a_bare_url_holding_emphasis_delimiters_is_captured_whole(db, library):

@@ -458,7 +458,7 @@ def test_a_post_that_committed_and_lost_its_response_is_settled_by_the_drain(db:
     pending = lookup_url(db, URL)["pending_key"]
 
     assert [(e.code, e.message) for e in first.errors] == [
-        ("unexpected", "response lost after commit")
+        ("unexpected", "ReadTimeout: response lost after commit")
     ]
     assert list(lib.items) == [pending], "the fake must have committed the item"
     assert lookup_url(db, URL)["zotero_key"] == "", "the claim stays: the POST went out"

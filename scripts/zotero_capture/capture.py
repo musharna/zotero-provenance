@@ -438,8 +438,10 @@ def capture_message(
             result.errors.append(CaptureFailure(url=url, code="zotero_error", message=str(e)))
             error = str(e)
         else:
-            logger.error("Unexpected error for %s: %s", url, e)
-            result.errors.append(CaptureFailure(url=url, code="unexpected", message=str(e)))
+            # The type too: str(KeyError("key")) is only "'key'".
+            what = f"{type(e).__name__}: {e}"
+            logger.error("Unexpected error for %s: %s", url, what)
+            result.errors.append(CaptureFailure(url=url, code="unexpected", message=what))
             if cut_off:
                 error = f"interrupted after the POST was issued: {e}"
             elif isinstance(e, httpx.TransportError):
