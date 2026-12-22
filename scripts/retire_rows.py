@@ -48,7 +48,7 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
-_COLUMNS = ("url_canonical", "zotero_key", "pending_key", "claimed_at")
+_COLUMNS = ("url_canonical", "zotero_key", "pending_key", "claimed_at", "first_seen")
 
 
 class _Undecodable:

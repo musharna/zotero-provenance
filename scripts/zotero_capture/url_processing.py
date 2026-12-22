@@ -355,7 +355,12 @@ def canonicalize(raw: str) -> str:
         # — is_storable_url() refuses it moments later.
         return raw
     parts = urlsplit(raw)
-    host = parts.hostname or ""
+    host = parts.hostname
+    if not host:
+        # "http:////x" names no host, and is_excluded() drops it. Rebuilt, it
+        # became "http://x" on Pythons before the urlunsplit fix: a host that
+        # nobody cited, spelled differently on the next pass.
+        return raw.partition("#")[0]
     netloc = _ascii_host(host.lower())
     # urlsplit strips the brackets off an IPv6 literal, and putting the bare
     # address back produces a netloc whose colons read as a port separator.

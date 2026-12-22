@@ -115,6 +115,8 @@ Read the index for *what changed*; read the entry for *why*.
   2026-08-22, when 0.11.0 came out. Behavior change: a row damaged after that
   date by an older install stays as it is. An ending no address can hold (a pipe,
   a backslash, a terminal escape) is still removed whatever the date.
+- **An address with no host (`http:////x`) is left as it came.** Older Pythons rebuilt
+  it with `x` as the host. Such an address was never captured, and still is not.
 - **An unexpected capture failure names its exception type**, in the log and in
   `capture.log`: `KeyError: 'key'`, not `'key'`.
 

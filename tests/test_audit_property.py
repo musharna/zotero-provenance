@@ -311,6 +311,16 @@ def test_repair_takes_an_ambiguous_ending_only_from_a_row_older_than_the_parser(
         )
 
 
+@pytest.mark.parametrize("url", ["http:////fixturehost.org/a", "https:///a", "http:////\u65e5~x"])
+def test_an_address_with_no_host_is_left_as_it_came_and_dropped(url):
+    """Rebuilt by an older Python, "http:////x" turned into the host "x"."""
+    assert canonicalize(url) == url
+    assert is_excluded(url)
+    # Control: with a host, the same path is encoded and the item is kept.
+    assert canonicalize("https://fixturehost.org/\u65e5") == "https://fixturehost.org/%E6%97%A5"
+    assert not is_excluded("https://fixturehost.org/%E6%97%A5")
+
+
 def test_retire_judges_a_row_repair_will_not_take():
     """Left to a repair that never comes, an excluded row would sit there for good."""
     url = "http://localhost:3000/a)"

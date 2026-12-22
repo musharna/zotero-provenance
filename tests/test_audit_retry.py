@@ -466,7 +466,7 @@ def test_a_post_that_committed_and_lost_its_response_is_settled_by_the_drain(db:
     # Since #79 the queued error also names its cause.
     assert (entry["attempts"], entry["last_error"], entry["seen_date"]) == (
         1,
-        "interrupted after the POST was issued: response lost after commit",
+        "interrupted after the POST was issued: ReadTimeout: response lost after commit",
         "2026-05-05",
     )
 
