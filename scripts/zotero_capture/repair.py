@@ -68,6 +68,12 @@ Action = Literal["rewrite", "merge", "skip"]
 # and the six rows carrying it are wildcards and regexes rather than damage.
 EMPHASIS_RUN_RE = re.compile(r"\*{2,}$")
 
+# The day 0.11.0 let a parser decide where a URL ends. From then on a stored
+# trailing "**" or ")" is what was cited ("<https://foo.example/s?q=**>"), not
+# damage. The day itself counts as the parser's: which release wrote a row that
+# day is not recorded, and a wrong rewrite moves a real citation.
+PARSER_SINCE = "2026-08-22"
+
 
 @dataclass
 class RepairStep:
@@ -178,6 +184,19 @@ def repaired_url(url: str) -> str:
     return out
 
 
+def repair_for_row(url: str, first_seen: object) -> str:
+    """`repaired_url` for a stored row, which also carries when it was stored.
+
+    A valid address is repaired only when the row predates PARSER_SINCE. One
+    that is not valid as stored (a pipe or an escape on the end) is damage
+    whatever its date: capture has no way to mean it.
+    """
+    predates_parser = isinstance(first_seen, str) and first_seen < PARSER_SINCE
+    if not predates_parser and is_storable_url(url):
+        return ""
+    return repaired_url(url)
+
+
 def _is_not_a_url(url: str) -> bool:
     """True for a pattern the extractor mistook for a URL.
 
@@ -215,7 +234,7 @@ def plan_repair(rows: list[dict]) -> list[RepairStep]:
         if _is_not_a_url(url):
             steps.append(RepairStep(url, key, "skip", reason="not a URL (regex or wildcard)"))
             continue
-        corrected = repaired_url(url)
+        corrected = repair_for_row(url, row["first_seen"])
         if not corrected:
             continue
         if not key:

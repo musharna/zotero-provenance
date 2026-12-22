@@ -438,17 +438,19 @@ def capture_message(
             result.errors.append(CaptureFailure(url=url, code="zotero_error", message=str(e)))
             error = str(e)
         else:
-            logger.error("Unexpected error for %s: %s", url, e)
-            result.errors.append(CaptureFailure(url=url, code="unexpected", message=str(e)))
+            # The type too: str(KeyError("key")) is only "'key'".
+            what = f"{type(e).__name__}: {e}"
+            logger.error("Unexpected error for %s: %s", url, what)
+            result.errors.append(CaptureFailure(url=url, code="unexpected", message=what))
             if cut_off:
-                error = f"interrupted after the POST was issued: {e}"
+                error = f"interrupted after the POST was issued: {what}"
             elif isinstance(e, httpx.TransportError):
                 # A Zotero request that got no answer at all -- a timeout, a
                 # reset connection. ZoteroClient raises ZoteroError only for an
                 # answer it refuses and lets these through, but the write failed
                 # all the same and a retry may well land it. Only a ZoteroError
                 # used to be queued, so every timed-out sighting was lost.
-                error = str(e)
+                error = what
             else:
                 return
         # Queue it, because every other recovery path here needs the URL to

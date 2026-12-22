@@ -918,11 +918,11 @@ def test_claims_search_is_a_substring_match(monkeypatch, tmp_path, capsys):
 # -------------------------------------------------------------- retire and repair
 
 
-def _index(tmp_path: Path, rows: list[tuple[str, str]]) -> Path:
+def _index(tmp_path: Path, rows: list[tuple[str, str]], seen: date = date(2026, 12, 1)) -> Path:
     db = tmp_path / "url_index.db"
     init_db(db)
     for url, key in rows:
-        insert_url(db, url, key, date(2026, 12, 1))
+        insert_url(db, url, key, seen)
     return db
 
 
@@ -987,14 +987,17 @@ def test_repair_urls_dry_run_golden(monkeypatch, tmp_path, capsys):
             ("https://h.example/q)", ""),
             ("https://ok.example/a", "K5"),
         ],
+        seen=date(2026, 8, 21),
     )
+    # Stored since the parser: cited as it stands, so no line of the plan.
+    insert_url(db, "https://h.example/s?q=**", "K6", date(2026, 8, 22))
     _patch_script(monkeypatch, repair_urls, tmp_path)
     assert repair_urls.main(["--db-path", str(db)]) == 0
     out = capsys.readouterr().out.splitlines()
     # Steps follow the rows in insertion (rowid) order, each correction on the
     # line under the URL it corrects.
     assert out == [
-        "index rows: 6",
+        "index rows: 7",
         "  rewrite  1",
         "  merge    1",
         "  skip     2",

@@ -37,12 +37,18 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from conftest import KnownDefect, known_defect
+from conftest import known_defect
 from zotero_capture.capture import capture_message
 from zotero_capture.claims import claims_for_url
 from zotero_capture.delta import BUCKET_KEYS, bucket_items, emit_markdown
-from zotero_capture.repair import correct_url, plan_repair, repaired_url
-from zotero_capture.retire import classify
+from zotero_capture.repair import (
+    PARSER_SINCE,
+    correct_url,
+    plan_repair,
+    repair_for_row,
+    repaired_url,
+)
+from zotero_capture.retire import classify, plan_retire
 from zotero_capture.sqlite_cache import (
     enqueue_retry,
     init_db,
@@ -253,25 +259,15 @@ LEGACY_DAMAGED = "https://fixturehost.org/abs/2602.06718)**"
         ("Glob <https://fixturehost.org/path*> here.", "https://fixturehost.org/path*"),
         pytest.param(
             # test_extraction_ast.py::test_an_asterisk_that_is_url_data_survives
-            # asserts capture keeps this "**" as URL data; repair then strips it.
+            # asserts capture keeps this "**" as URL data.
             "Search <https://fixturehost.org/s?q=**> here.",
             "https://fixturehost.org/s?q=**",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="repair.correct_url strips a trailing '**' that capture stored as URL data",
-            ),
             id="autolink-double-asterisk",
         ),
         pytest.param(
             # An autolink fixes the URL's extent explicitly, so the ")" is cited.
             "Spec <https://fixturehost.org/a)> here.",
             "https://fixturehost.org/a)",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="repair.correct_url strips an autolink's ')' that capture stored as cited",
-            ),
             id="autolink-closing-paren",
         ),
     ],
@@ -285,7 +281,8 @@ def test_every_url_capture_stores_is_left_alone_by_repair_and_retire(message, st
     """
     # Positive control: repair is not a no-op -- a genuinely damaged legacy row
     # is planned for a rewrite to its exact corrected form.
-    (legacy_step,) = plan_repair([{"url_canonical": LEGACY_DAMAGED, "zotero_key": "K1"}])
+    old = {"zotero_key": "K1", "first_seen": "2026-08-21"}
+    (legacy_step,) = plan_repair([{"url_canonical": LEGACY_DAMAGED, **old}])
     assert (legacy_step.action, legacy_step.corrected) == (
         "rewrite",
         "https://fixturehost.org/abs/2602.06718",
@@ -296,9 +293,41 @@ def test_every_url_capture_stores_is_left_alone_by_repair_and_retire(message, st
     assert canonicalize(stored) == stored
     assert is_storable_url(stored) and not is_excluded(stored)
     assert classify(stored) == ("", "")
-    with known_defect():
-        assert repaired_url(stored) == ""
-        assert _writes(plan_repair([{"url_canonical": stored, "zotero_key": "K2"}])) == []
+    assert repair_for_row(stored, PARSER_SINCE) == ""
+    row = {"url_canonical": stored, "zotero_key": "K2", "first_seen": PARSER_SINCE}
+    assert _writes(plan_repair([row])) == []
+
+
+@pytest.mark.parametrize("url", ["https://fixturehost.org/s?q=**", "https://fixturehost.org/a)"])
+def test_repair_takes_an_ambiguous_ending_only_from_a_row_older_than_the_parser(url):
+    """The string alone cannot say whether its ending was cited; the row's date can."""
+    assert repair_for_row(url, "2026-08-21") == repaired_url(url) != ""
+    for not_older in (PARSER_SINCE, "2026-12-22", None, b"2026-08-21"):
+        assert repair_for_row(url, not_older) == ""
+    # A pipe or an escape on the end is damage on any date: no address holds one.
+    for tail in ("|", "\\", "\x1b[0m"):
+        assert repair_for_row(f"https://fixturehost.org/a{tail}", "2026-12-22") == (
+            "https://fixturehost.org/a"
+        )
+
+
+@pytest.mark.parametrize("url", ["http:////fixturehost.org/a", "https:///a", "http:////\u65e5~x"])
+def test_an_address_with_no_host_is_left_as_it_came_and_dropped(url):
+    """Rebuilt by an older Python, "http:////x" turned into the host "x"."""
+    assert canonicalize(url) == url
+    assert is_excluded(url)
+    # Control: with a host, the same path is encoded and the item is kept.
+    assert canonicalize("https://fixturehost.org/\u65e5") == "https://fixturehost.org/%E6%97%A5"
+    assert not is_excluded("https://fixturehost.org/%E6%97%A5")
+
+
+def test_retire_judges_a_row_repair_will_not_take():
+    """Left to a repair that never comes, an excluded row would sit there for good."""
+    url = "http://localhost:3000/a)"
+    row = {"url_canonical": url, "zotero_key": "K", "pending_key": ""}
+    assert plan_retire([{**row, "first_seen": "2026-08-21"}], include_policy=True) == []
+    (step,) = plan_retire([{**row, "first_seen": "2026-12-22"}], include_policy=True)
+    assert step.url == url
 
 
 # --- 4. one source, cited as a link or in prose, is one item ----------------
@@ -308,26 +337,11 @@ def test_every_url_capture_stores_is_left_alone_by_repair_and_retire(message, st
     "url",
     [
         "https://en.wikipedia.org/wiki/Aestivation_(botany)",
-        pytest.param(
-            "https://de.wikipedia.org/wiki/München",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="a link destination is percent-encoded by markdown-it, prose is not: "
-                "one non-ASCII source becomes two Zotero items",
-            ),
-            id="non-ascii-path",
-        ),
-        pytest.param(
-            "https://münchen.fixturehost.org/stadt",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KnownDefect,
-                reason="a link destination's IDN host is punycoded by markdown-it, prose is not: "
-                "one source becomes two Zotero items",
-            ),
-            id="idn-host",
-        ),
+        pytest.param("https://de.wikipedia.org/wiki/München", id="non-ascii-path"),
+        pytest.param("https://fixturehost.org/s?q=é&x=a%20b", id="non-ascii-query"),
+        pytest.param("https://münchen.fixturehost.org/stadt", id="idn-host"),
+        pytest.param("https://MÜNCHEN.fixturehost.org/stadt", id="idn-host-upper-case"),
+        pytest.param("https://faß.fixturehost.org/a", id="idn-host-sharp-s"),
     ],
 )
 def test_a_link_and_a_bare_citation_of_one_source_share_one_item(db, library, url):
@@ -343,9 +357,9 @@ def test_a_link_and_a_bare_citation_of_one_source_share_one_item(db, library, ur
         first = _capture(f"See [the article]({url}) for figures.", db=db, zotero=z)
         second = _capture(f"Also {url} for maps.", db=db, zotero=z)
 
-    with known_defect():
-        assert (first.urls_new, second.urls_new, second.urls_recurring) == (1, 0, 1)
-        assert len(library.posted_urls) == 2
+    assert (first.urls_new, second.urls_new, second.urls_recurring) == (1, 0, 1)
+    assert len(library.posted_urls) == 2
+    assert library.posted_urls[1].isascii()
 
 
 def test_a_bare_url_holding_emphasis_delimiters_is_captured_whole(db, library):
@@ -520,7 +534,8 @@ def test_repair_reaches_a_fixed_point_in_one_pass(damaged, repaired):
     assert repaired_url(damaged) == repaired
     assert correct_url(repaired) == repaired
     assert repaired_url(repaired) == ""
-    assert _writes(plan_repair([{"url_canonical": repaired, "zotero_key": "K"}])) == []
+    old = {"zotero_key": "K", "first_seen": "2026-08-21"}
+    assert _writes(plan_repair([{"url_canonical": repaired, **old}])) == []
 
 
 # --- 8. move_url moves BOTH stores and conserves queued provenance ----------

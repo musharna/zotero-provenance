@@ -60,7 +60,7 @@ def _index(tmp_path: Path, rows) -> Path:
 
 def _rows(db: Path) -> list[dict]:
     with closing(_connect(db)) as conn:
-        return [dict(r) for r in conn.execute("SELECT url_canonical, zotero_key FROM url_index")]
+        return [dict(r) for r in conn.execute("SELECT * FROM url_index")]
 
 
 def _index_contents(db: Path) -> dict[str, str]:
@@ -134,7 +134,9 @@ def test_a_tail_after_the_bold_run_is_repaired_not_retired(damaged, recovered):
     strips is what caused the damage, applied here too and was not followed.
     """
     assert repaired_url(damaged) == recovered
-    steps = plan_repair([{"url_canonical": damaged, "zotero_key": "K1"}])
+    steps = plan_repair(
+        [{"url_canonical": damaged, "zotero_key": "K1", "first_seen": "2026-08-01"}]
+    )
     assert [(s.action, s.corrected) for s in steps] == [("rewrite", recovered)]
     assert classify(damaged) == ("", ""), "retire must leave a repairable row to repair"
 
@@ -380,7 +382,7 @@ BASES = [
     "https://en.wikipedia.org/wiki/Aestivation_(botany)",
     "https://foo.example.org/release_",
     "https://www.example.org/s?q=a+b",
-    "https://de.wikipedia.org/wiki/Straße",
+    "https://de.wikipedia.org/wiki/Stra%C3%9Fe",
     "https://www.example.org/a/b/c.pdf",
     "http://www.example.org:8080/x",
     "https://[2606:4700::1111]",
@@ -411,6 +413,14 @@ def test_damage_of_any_known_kind_repairs_back_to_the_address(base):
     for suffix in SUFFIXES:
         damaged = base + suffix
         assert repaired_url(damaged) == ("" if not suffix else base), repr(damaged)
+
+
+def test_a_row_stored_in_the_plain_spelling_is_rewritten_only_when_it_is_damaged():
+    """Capture stored non-ASCII as typed until it was encoded. Those rows are not
+    damage, so the pass leaves them; one it repairs anyway takes today's form."""
+    plain = "https://de.wikipedia.org/wiki/Straße"
+    assert repaired_url(plain) == ""
+    assert repaired_url(plain + "**") == "https://de.wikipedia.org/wiki/Stra%C3%9Fe"
 
 
 @pytest.mark.parametrize("stem", BASES + NOT_ADDRESSES)
@@ -478,7 +488,11 @@ def test_plan_invariants_hold_over_every_mix_of_damaged_rows(base):
     variants = [base + suffix for suffix in SUFFIXES[:40]]
     for i in range(len(variants)):
         rows = [
-            {"url_canonical": u, "zotero_key": f"K{j}" if j % 7 else ""}
+            {
+                "url_canonical": u,
+                "zotero_key": f"K{j}" if j % 7 else "",
+                "first_seen": "2026-08-01",
+            }
             for j, u in enumerate(variants[i:] + variants[:i])
         ]
         _plan_invariants(rows, plan_repair(rows))

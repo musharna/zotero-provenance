@@ -32,7 +32,7 @@ from typing import Any
 import httpx
 import pytest
 
-from conftest import PLUGIN_ROOT, SCRIPTS_DIR, KnownDefect, clean_env, known_defect
+from conftest import PLUGIN_ROOT, SCRIPTS_DIR, clean_env
 from zotero_capture import cli, github_visibility, health_cli
 from zotero_capture.capture import CaptureResult, capture_message
 from zotero_capture.claims import claims_for_url
@@ -444,21 +444,14 @@ def test_a_lost_claim_is_an_error_naming_the_created_item_and_the_url(tmp_db, ca
     assert lookup_url(tmp_db, URL_B)["zotero_key"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="capture logs an unexpected exception as bare str(e): KeyError('key') "
-    "reaches the log and capture.log as \"'key'\", with no exception type",
-)
 def test_an_unexpected_failure_names_the_exception_type(tmp_db, caplog):
     """A KeyError('key') the client does not translate (it is no httpx error)
     lands in capture's catch-all handler. (A 200 whose `successful` entry has no
     `key` used to raise it; that is now a ZoteroError, code zotero_error.)
 
-    What a reader is given today: `Unexpected error for <url>: 'key'` in the log
+    Without the type a reader gets `Unexpected error for <url>: 'key'` in the log
     and `unexpected ('key') for <url>` in the SessionStart health line -- a
-    quoted word, with nothing saying it was a KeyError, or where. The CLI's own
-    top-level handler writes `f"{type(e).__name__}: {e}"`; this one does not.
+    quoted word, with nothing saying it was a KeyError.
     """
     init_db(tmp_db)
 
@@ -478,14 +471,13 @@ def test_an_unexpected_failure_names_the_exception_type(tmp_db, caplog):
     assert (failure.url, failure.code) == (URL_A, "unexpected")
     [logged] = [r for r in _package_records(caplog) if r[1] == "ERROR"]
     assert logged[2].startswith(f"Unexpected error for {URL_A}: ")
-    # The defect: neither surface says what kind of failure this was.
+    # Both surfaces say what kind of failure this was.
     missing_type = [
         name
         for name, text in (("log record", logged[2]), ("capture.log message", failure.message))
         if "KeyError" not in text
     ]
-    with known_defect():
-        assert missing_type == []
+    assert missing_type == []
 
 
 # --- secrets ------------------------------------------------------------------

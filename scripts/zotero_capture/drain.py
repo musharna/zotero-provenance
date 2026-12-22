@@ -33,6 +33,7 @@ from .sqlite_cache import (
     lookup_url,
     retry_queue_entries,
 )
+from .url_processing import canonicalize
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +114,9 @@ def drain(
             logger.warning("retry raised for %s: %s", url, e)
             verdict, why = _FAILED, f"retry raised: {e}"
         else:
-            verdict, why = _judge(db_path, url, outcome)
+            # An entry queued before capture encoded non-ASCII is written, and
+            # indexed, under today's spelling of the same address.
+            verdict, why = _judge(db_path, canonicalize(url), outcome)
 
         if verdict == _RECOVERED:
             dequeue_retry(db_path, url)

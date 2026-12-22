@@ -48,7 +48,7 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
-_COLUMNS = ("url_canonical", "zotero_key", "pending_key", "claimed_at")
+_COLUMNS = ("url_canonical", "zotero_key", "pending_key", "claimed_at", "first_seen")
 
 
 class _Undecodable:
@@ -85,7 +85,7 @@ def _read_index(db_path: Path) -> tuple[list[dict], int]:
         # without these columns the planner cannot tell that apart from a
         # row that never had an item. It deleted both.
         for r in conn.execute(
-            "SELECT url_canonical, zotero_key, pending_key, claimed_at FROM url_index"
+            "SELECT url_canonical, zotero_key, pending_key, claimed_at, first_seen FROM url_index"
         ):
             row = dict(r)
             if all(isinstance(row[c], str) for c in _COLUMNS):

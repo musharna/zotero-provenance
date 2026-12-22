@@ -134,8 +134,9 @@ def test_a_cut_off_post_is_queued_once_with_its_own_error(db: Path) -> None:
     assert [e.code for e in result.errors] == ["unexpected"]
     entries = retry_queue_entries(db)
     assert [(e["url_canonical"], e["attempts"]) for e in entries] == [(URL, 1)]
-    assert entries[0]["last_error"].startswith("interrupted after the POST was issued")
-    assert "connection reset" in entries[0]["last_error"]
+    assert entries[0]["last_error"] == (
+        "interrupted after the POST was issued: RuntimeError: connection reset"
+    )
 
 
 def test_a_failure_before_the_post_is_not_queued(db: Path) -> None:

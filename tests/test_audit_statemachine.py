@@ -501,7 +501,7 @@ def test_an_interrupted_post_is_held_queued_and_settled_without_a_duplicate(db: 
     assert [(e["url_canonical"], e["attempts"]) for e in entries] == [(URL, 1)]
     # Since #79 the queued error also names its cause.
     assert entries[0]["last_error"] == (
-        "interrupted after the POST was issued: connection reset reading the response"
+        "interrupted after the POST was issued: RuntimeError: connection reset reading the response"
     )
 
     z.post_error = None

@@ -65,10 +65,15 @@ class UnreplayableURL(ValueError):
 
 
 def replay_message(url: str) -> str:
-    """A message from which capture extracts `url` and nothing else."""
+    """A message from which capture extracts `url` and nothing else.
+
+    `url` as capture spells it today: one queued before non-ASCII was encoded
+    is the same address in the older spelling, and is replayed in the new one.
+    """
+    today = canonicalize(url)
     for prefix, suffix in _FRAMINGS:
         message = prefix + url + suffix
-        if [canonicalize(u) for u in extract_urls(message)] == [url]:
+        if [canonicalize(u) for u in extract_urls(message)] == [today]:
             return message
     raise UnreplayableURL(
         f"no message reads back as {url!r}; replaying it would write a different "

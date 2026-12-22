@@ -99,6 +99,27 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### One non-English address was two items, depending on how it was cited
+
+- **Non-ASCII is stored encoded, however it was cited.** `[München](…/wiki/München)`
+  was stored as `…/wiki/M%C3%BCnchen` and a bare `…/wiki/München` as typed, so one
+  source became two items; `https://münchen.de` split the same way. Capture now
+  writes both as `%C3%BC` and `xn--mnchen-3ya.de`. Behavior change: a row already
+  stored in the plain spelling is left alone, so citing that address again creates
+  one new item. A queued retry in the plain spelling is written in the new one.
+- **A capital non-ASCII letter in a link's host made an address that does not
+  exist** (`MÜNCHEN.de` became `xn--mnchen-psa.de`). It is lowercased first.
+- **`repair_urls.py` no longer rewrites an address that really ends in `**` or `)`.**
+  Both are legal, and since 0.11.0 a stored one is what was cited, but the pass
+  stripped them from every row. It now does so only for rows first seen before
+  2026-08-22, when 0.11.0 came out. Behavior change: a row damaged after that
+  date by an older install stays as it is. An ending no address can hold (a pipe,
+  a backslash, a terminal escape) is still removed whatever the date.
+- **An address with no host (`http:////x`) is left as it came.** Older Pythons rebuilt
+  it with `x` as the host. Such an address was never captured, and still is not.
+- **An unexpected capture failure names its exception type**, in the log and in
+  `capture.log`: `KeyError: 'key'`, not `'key'`.
+
 ### A timed-out Zotero write, or a deadline after the POST, was never retried
 
 Ten capture defects pinned by the audit suites, each reproduced as a strict

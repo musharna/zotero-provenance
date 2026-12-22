@@ -276,7 +276,9 @@ def test_dry_run_invariants(tmp_path: Path, capsys, _creds, name: str, limit) ->
     rows = TABLES[name]
     db = _index(tmp_path, rows)
     before = _snapshot(db)
-    planned = plan_repair([{"url_canonical": u, "zotero_key": k} for u, k in rows])
+    planned = plan_repair(
+        [{"url_canonical": u, "zotero_key": k, "first_seen": "2026-08-01"} for u, k in rows]
+    )
     expected = planned if limit is None else planned[:limit]
     argv = ["--db-path", str(db)] + ([] if limit is None else ["--limit", str(limit)])
 

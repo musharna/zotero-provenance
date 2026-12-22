@@ -219,13 +219,34 @@ def test_an_unreadable_row_is_not_touched_by_apply(tmp_path: Path, capsys, monke
     assert _urls(db) == [b"https://{x}\xff.org"], "the unreadable row was removed"
 
 
+def test_a_row_whose_date_cannot_be_read_is_left_alone(tmp_path: Path, capsys, _creds) -> None:
+    """The date decides whether repair or retire owns a row, so it must be readable too."""
+    db = _db(tmp_path)
+    _insert(db, "http://localhost:3000/a)", "KBAD")
+    _insert(db, TEMPLATE, "K1")
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE url_index SET first_seen = X'FF' WHERE zotero_key = 'KBAD'")
+    conn.close()
+
+    assert retire_rows.main(["--db-path", str(db), "--policy"]) == 0
+    out = capsys.readouterr().out
+    assert TEMPLATE in out  # positive control: a readable row is planned
+    assert "localhost" not in out and "1 could not be read" in out, out
+
+
 def test_read_rows_returns_the_columns_the_planner_needs(tmp_path: Path) -> None:
     """Positive control for the reader: an ordinary row comes back whole."""
     db = _db(tmp_path)
     _insert(db, TEMPLATE, "", pending_key="P1")
 
     assert retire_rows._read_rows(db) == [
-        {"url_canonical": TEMPLATE, "zotero_key": "", "pending_key": "P1", "claimed_at": ""}
+        {
+            "url_canonical": TEMPLATE,
+            "zotero_key": "",
+            "pending_key": "P1",
+            "claimed_at": "",
+            "first_seen": "2026-01-01",
+        }
     ]
 
 

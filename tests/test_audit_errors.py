@@ -500,7 +500,7 @@ def test_a_timed_out_retag_is_queued_like_any_other_failed_write(db):
     result = _capture(db, lib, f"See {URL} and {OTHER}", today=date(2026, 5, 6))
 
     assert "seen:2026-05-06" in lib.tags(other_key)  # positive control
-    assert [(e.url, e.message) for e in result.errors] == [(URL, "timed out")]
+    assert [(e.url, e.message) for e in result.errors] == [(URL, "ReadTimeout: timed out")]
     assert [(e["url_canonical"], e["seen_date"]) for e in retry_queue_entries(db)] == [
         (URL, "2026-05-06")
     ]
@@ -526,7 +526,7 @@ def test_a_full_queue_is_reported_when_an_issued_post_times_out(db):
     result = _capture(db, lib, f"See {URL} and {OTHER}")
 
     assert result.urls_new == 1  # positive control: OTHER landed
-    assert (result.errors[0].url, result.errors[0].message) == (URL, "timed out")
+    assert (result.errors[0].url, result.errors[0].message) == (URL, "ReadTimeout: timed out")
     assert [e.code for e in result.errors] == ["unexpected", "retry_queue_full"]
 
 
@@ -568,7 +568,7 @@ def test_an_unwritable_ledger_refuses_the_write_and_releases_the_claim(db, tmp_p
     assert lib.posts() == 0
     assert lookup_url(db, URL) is None
     assert [(e.url, e.code, e.message) for e in result.errors] == [
-        (URL, "unexpected", "unable to open database file")
+        (URL, "unexpected", "OperationalError: unable to open database file")
     ]
 
     # Positive control: a writable ledger lets the same write through, journalled.

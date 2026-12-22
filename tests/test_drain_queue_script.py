@@ -382,15 +382,32 @@ CITED = [
     ("see https://fixturehost.org/a;#x now", "https://fixturehost.org/a;"),
     ("see http://fixturehost.org/!] now", "http://fixturehost.org/!"),
     ("see https://fixturehost.org/a_(b) now", "https://fixturehost.org/a_(b)"),
-    ("see https://例え.jp/パス now", "https://例え.jp/パス"),
-    ("see https://例え.jp/a!#x now", "https://例え.jp/a!"),
+    ("see https://例え.jp/パス now", "https://xn--r8jz45g.jp/%E3%83%91%E3%82%B9"),
+    ("see https://例え.jp/a!#x now", "https://xn--r8jz45g.jp/a!"),
+    ("see https://fixturehost.org/例;# now", "https://fixturehost.org/%E4%BE%8B;"),
+    ("see https://例え.jp/\\'^)]`_\\! now", "https://xn--r8jz45g.jp/'"),
     ("see https://fixturehost.org/p?q=1&r=2 now", "https://fixturehost.org/p?q=1&r=2"),
     ("see https://fixturehost.org/" + "x" * 3000 + " now", "https://fixturehost.org/" + "x" * 3000),
     # No message capture can be handed gives this URL back: replaying it
     # would write some other URL, so it is kept for a person instead.
-    ("see https://fixturehost.org/例;# now", None),
-    ("see https://例え.jp/\\'^)]`_\\! now", None),
+    ("see https://fixturehost.org/%:#x now", None),
+    ("see https://fixturehost.org/%;#x now", None),
 ]
+
+
+def test_an_entry_queued_in_the_plain_spelling_is_written_encoded_and_leaves_the_queue(
+    harness: Harness, config: Config, capsys
+) -> None:
+    """Capture stored non-ASCII as typed until it was encoded. Such an entry reads
+    back as today's spelling, never as itself, so it was unreplayable for good."""
+    db = config.db_path
+    _enqueue(db, url="https://例え.jp/パス")
+    _enqueue(db, url=URL)  # positive control
+
+    assert harness.run() == 0
+
+    assert sorted(_posted(harness)) == sorted([URL, "https://xn--r8jz45g.jp/%E3%83%91%E3%82%B9"])
+    assert _queued(db) == []
 
 
 @pytest.mark.parametrize("sentence, written", CITED, ids=lambda v: repr(v)[:40])
