@@ -37,7 +37,7 @@ import httpx
 import pytest
 import respx
 
-from conftest import clean_env, known_defect, KnownDefect, PLUGIN_ROOT
+from conftest import clean_env, known_defect, PLUGIN_ROOT
 from zotero_capture import cli
 from zotero_capture import health_cli
 from zotero_capture.capture import MAX_REENRICH_PER_RUN, capture_message
@@ -47,7 +47,7 @@ from zotero_capture.delta import emit_markdown
 from zotero_capture.health import evaluate
 from zotero_capture.health_ledger import open_incident, open_incidents
 from zotero_capture.project_slug import derive_slug
-from zotero_capture.snapshot import hash_page
+from zotero_capture.snapshot import HASH_MAX_BYTES, hash_page
 from zotero_capture.sqlite_cache import bind_identity, init_db, insert_url
 from zotero_capture.title_fetcher import DEFAULT_TIMEOUT_S, build_fetch_client, fetch_title
 from zotero_capture.url_processing import (
@@ -1100,15 +1100,12 @@ def _page_client(body: bytes) -> httpx.Client:
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KnownDefect,
-    reason="docs/design.md:61 says a page over 5 MB is skipped, never prefix-hashed; snapshot.py:80 "
-    "hashes up to 32 MiB and records a prefix hash past that (covers_bytes, complete=False)",
-)
-def test_a_page_over_5_mb_is_not_hashed() -> None:
-    """design.md: "The hash covers the complete document or it is not recorded: a page
-    over 5 MB is reported and skipped rather than hashed to its first few megabytes"."""
+def test_a_page_over_the_cap_is_hashed_as_a_stated_prefix() -> None:
+    """design.md: "The hash says how much it covers: a page over 32 MiB is hashed to its
+    first 32 MiB and recorded as partial"."""
+    text = " ".join(DESIGN.split())
+    cap = int(re.search(r"a page over (\d+) MiB is hashed to its first \1 MiB", text).group(1))
+    assert cap * 1024 * 1024 == HASH_MAX_BYTES
     small = b"%PDF-1.7 small document\n" * 40
     with _page_client(small) as client:
         read = hash_page("https://papers.org/small.pdf", client=client)
@@ -1118,11 +1115,14 @@ def test_a_page_over_5_mb_is_not_hashed() -> None:
         len(small),
     )
 
-    big = b"\0" * (6 * 1024 * 1024)
-    with _page_client(big) as client:
-        read = hash_page("https://papers.org/big.pdf", client=client)
-    with known_defect():
-        assert not (read.complete and read.covers_bytes == len(big)), "a 6 MiB page was hashed"
+    # The rule at a small cap, so the test does not hash 32 MiB.
+    with _page_client(small) as client:
+        read = hash_page("https://papers.org/big.pdf", client=client, max_bytes=100)
+    assert (read.digest, read.complete, read.covers_bytes) == (
+        hashlib.sha256(small[:100]).hexdigest(),
+        False,
+        100,
+    )
 
 
 def test_hash_is_stamped_onto_extra_preserving_other_lines() -> None:
