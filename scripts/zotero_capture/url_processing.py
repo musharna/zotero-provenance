@@ -95,8 +95,10 @@ def strip_ansi(text: str) -> str:
 
 _LINKIFY = LinkifyIt()
 # Only real schemes. Fuzzy matching would linkify "example.com" and bare emails,
-# which are not citations and would flood the collection.
-_LINKIFY.set({"fuzzy_link": False, "fuzzy_email": False, "fuzzy_ip": False})
+# which are not citations and would flood the collection. `url_auth`: since 3.0.0
+# a URL with userinfo ends at the user name unless it is set ("https://user@host/a"
+# was read as "https://user"); older versions ignore it.
+_LINKIFY.set({"fuzzy_link": False, "fuzzy_email": False, "fuzzy_ip": False, "url_auth": True})
 
 # How far past its scheme linkify will scan one match. linkify-it-py 2.2.1 added
 # this bound (a ReDoS guard) and ends a longer URL AT it, mid-address. The value

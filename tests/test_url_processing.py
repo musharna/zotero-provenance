@@ -665,6 +665,12 @@ def test_a_credential_in_the_query_is_not_stored(cited: str, stored: str) -> Non
     assert canonicalize(stored) == stored
 
 
+def test_a_login_in_a_prose_url_is_dropped_and_the_address_is_kept() -> None:
+    """linkify-it-py 3.0.0 ends such a match at the user name unless told otherwise."""
+    (cited,) = extract_urls("origin https://x-access-token:s3cret@github.com/o/r.git (fetch)")
+    assert canonicalize(cited) == "https://github.com/o/r.git"
+
+
 @pytest.mark.parametrize(
     "query",
     [

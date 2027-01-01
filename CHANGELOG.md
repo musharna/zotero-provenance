@@ -113,6 +113,9 @@ Read the index for *what changed*; read the entry for *why*.
 - **An API key in a link's query is no longer stored** (`?exaApiKey=…`, `access_token`,
   a Google `key=AIza…`). `token`, `key` and `sig` with any other value are kept: most
   are part of the address. Links already stored are not changed.
+- **linkify-it-py 3.0.0 (2026-12-30) cut a link with a login in it to the user name**:
+  `https://token@github.com/o/r` was read as `https://token`. Capture now turns on the
+  option that version moved this behind; 2.x is unaffected.
 
 ### One non-English address was two items, depending on how it was cited
 
