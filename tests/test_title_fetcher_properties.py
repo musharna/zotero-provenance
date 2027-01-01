@@ -432,9 +432,8 @@ def test_a_malformed_payload_is_no_title_never_an_exception(url: str):
 )
 def test_an_api_error_status_is_no_title(url: str, status: int):
     transport = httpx.MockTransport(lambda r: httpx.Response(status, json={"title": "x"}))
-    unresolved = url if "arxiv.org" in url else None  # arXiv's mirror was asked too
     with httpx.Client(transport=transport) as client:
-        assert _identifier_title(client, url) == unresolved
+        assert _identifier_title(client, url) is None
 
 
 @pytest.mark.parametrize(
@@ -490,9 +489,9 @@ def test_a_resolver_that_raises_is_contained(monkeypatch):
         assert _identifier_title(client, "https://doi.org/10.1/x") is None
 
 
-def test_an_arxiv_feed_with_no_entry_is_no_title():
-    feed = '<feed xmlns="http://www.w3.org/2005/Atom"><title>Query</title></feed>'
-    transport = httpx.MockTransport(lambda r: httpx.Response(200, text=feed))
+def test_an_arxiv_page_with_no_citation_title_is_no_title():
+    page = "<html><head><title>arXiv: try again later</title></head></html>"
+    transport = httpx.MockTransport(lambda r: httpx.Response(200, html=page))
     with httpx.Client(transport=transport) as client:
         assert _identifier_title(client, "https://arxiv.org/abs/1706.03762") is None
 

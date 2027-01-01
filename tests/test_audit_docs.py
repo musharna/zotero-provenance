@@ -114,7 +114,7 @@ def _readme_pip_line() -> set[str]:
 
 
 def test_readme_pip_line_installs_every_runtime_dependency() -> None:
-    """README: "The hooks need python3 3.11.5+, six packages on that interpreter"."""
+    """README: "The hooks need python3 3.11.5+, five packages on that interpreter"."""
     named = _readme_pip_line()
     declared = {_dist_name(r) for r in PYPROJECT["project"]["dependencies"]}
     # Positive control: every package the README names is a real declared dependency,
@@ -125,7 +125,6 @@ def test_readme_pip_line_installs_every_runtime_dependency() -> None:
         "idna",
         "linkify-it-py",
         "markdown-it-py",
-        "defusedxml",
     }
     assert named <= declared
     # The claim: following the README line yields an interpreter that can run the hooks.
@@ -174,8 +173,8 @@ def test_hook_dependency_probe_names_every_import_the_capture_needs(tmp_path: Pa
     record = json.loads(log.read_text().splitlines()[0])
     assert (record["event"], record["missing"]) == ("missing-dependencies", "httpx")
 
-    # The requirement is real: without defusedxml the capture CLI cannot even import.
-    py = _shadowing_python(tmp_path, "defusedxml")
+    # The requirement is real: without markdown_it the capture CLI cannot even import.
+    py = _shadowing_python(tmp_path, "markdown_it")
     imported = subprocess.run(
         [
             str(py),
@@ -188,7 +187,7 @@ def test_hook_dependency_probe_names_every_import_the_capture_needs(tmp_path: Pa
         timeout=60,
     )
     assert imported.returncode == 1
-    assert "defusedxml hidden by test_audit_docs" in imported.stderr
+    assert "markdown_it hidden by test_audit_docs" in imported.stderr
 
     # The claim: the probe reports it instead of letting the hook crash on it.
     with known_defect():
@@ -199,7 +198,7 @@ def test_hook_dependency_probe_is_the_declared_runtime_dependency_list() -> None
     """lib.sh's probe list is pyproject's dependencies, spelled by import name.
 
     The list is kept by hand in shell, apart from pyproject, and it drifted once:
-    defusedxml was declared and imported at module scope but never probed.
+    one package was declared and imported at module scope but never probed.
     """
     lists = [
         m.group(1)
@@ -936,10 +935,7 @@ def test_claims_are_local_and_need_a_sentence(tmp_db: Path) -> None:
 # design.md: identifier resolution and where fetching may go
 # --------------------------------------------------------------------------
 
-ATOM = (
-    '<feed xmlns="http://www.w3.org/2005/Atom"><title>query</title>'
-    "<entry><title>{}</title></entry></feed>"
-)
+ARXIV_PAGE = '<html><head><meta name="citation_title" content="{}"></head></html>'
 
 
 def _identifier_handler(seen: list[tuple[str, str]]):
@@ -951,8 +947,8 @@ def _identifier_handler(seen: list[tuple[str, str]]):
                 "1706.03762": "Attention Is All You Need",
                 "hep-th/9711200": "The Large N Limit of Superconformal Field Theories and Supergravity",
             }
-            q = request.url.params.get("id_list")
-            return httpx.Response(200, text=ATOM.format(ids.get(q, "")))
+            title = ids.get(path.removeprefix("/abs/"), "")
+            return httpx.Response(200, html=ARXIV_PAGE.format(title))
         if host == "doi.org" and request.headers.get("accept", "").startswith(
             "application/vnd.citationstyles"
         ):

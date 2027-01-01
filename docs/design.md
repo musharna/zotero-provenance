@@ -12,13 +12,13 @@ the link and far more reliable, because the pages behind them are among the most
 aggressively bot-walled the plugin meets (`pubmed` and `arxiv` refuse a plain fetch
 outright, and most captured arXiv links are PDFs that have no title to scrape at all).
 
-| host                         | resolved via                       |
-| ---------------------------- | ---------------------------------- |
-| `doi.org`                    | DOI content negotiation (CSL JSON) |
-| `arxiv.org`                  | arXiv export API, then its mirror  |
-| `pubmed.ncbi.nlm.nih.gov`    | NCBI E-utilities                   |
-| `biorxiv.org`, `medrxiv.org` | the DOI embedded in the URL path   |
-| `github.com`                 | GitHub repo API                    |
+| host                         | resolved via                             |
+| ---------------------------- | ---------------------------------------- |
+| `doi.org`                    | DOI content negotiation (CSL JSON)       |
+| `arxiv.org`                  | its abstract page on arXiv's export site |
+| `pubmed.ncbi.nlm.nih.gov`    | NCBI E-utilities                         |
+| `biorxiv.org`, `medrxiv.org` | the DOI embedded in the URL path         |
+| `github.com`                 | GitHub repo API                          |
 
 Resolution is an optimisation, never a new point of failure: if any of it fails, the
 ordinary scrape still runs as a fallback. Dead or private GitHub repos 404 and stay

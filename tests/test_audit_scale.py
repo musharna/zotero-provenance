@@ -658,10 +658,9 @@ _RESOLVER_CASES = {
     "arxiv": (
         "https://arxiv.org/abs/2101.00001",
         "export.arxiv.org",
-        "application/atom+xml",
-        b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>An arXiv Title</title>'
-        b"</entry><!-- ",
-        b" --></feed>",
+        "text/html",
+        b'<html><head><meta name="citation_title" content="An arXiv Title"></head><!-- ',
+        b" --></html>",
         "An arXiv Title",
     ),
 }

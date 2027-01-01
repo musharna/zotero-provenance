@@ -497,7 +497,6 @@ def test_fetch_title_answers_a_string_for_every_fuzzed_response():
                 "text/html; charset=utf-8",
                 "text/html; charset=bogus",
                 "application/json",
-                "application/atom+xml",
                 "",
             )
         )
@@ -513,9 +512,9 @@ def test_fetch_title_answers_a_string_for_every_fuzzed_response():
             )
         else:
             body = (
-                '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><title>'
+                '<html><head><meta name="citation_title" content="'
                 + "".join(rng.choice(_PIECES) for _ in range(rng.randint(0, 8))).replace("<", "")
-                + "</title></entry></feed>"
+                + '"></head></html>'
             ).encode("utf-8", "surrogatepass")
         url = rng.choice(urls)
 

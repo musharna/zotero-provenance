@@ -12,7 +12,6 @@ import socket
 import time
 from collections.abc import Callable, Sequence
 from urllib.parse import urlsplit
-from defusedxml import ElementTree  # arXiv Atom is remote input
 
 import httpx
 from bs4 import BeautifulSoup, UnicodeDammit
@@ -377,10 +376,9 @@ def _clean_title(title: str) -> str:
 def _get_capped(client: httpx.Client, url: str, **kwargs) -> bytes | None:
     """GET an identifier API's answer, read no further than a page would be.
 
-    None for an error status. ValueError for an answer larger than MAX_BYTES: a
-    truncated JSON or Atom document cannot be parsed, so there is nothing to
+    None for an error status, or for an answer larger than MAX_BYTES: a
+    truncated JSON document cannot be parsed, so there is nothing to
     keep, and stopping the read is the point -- `client.get` buffered all of it.
-    The two differ because a refusal is worth asking elsewhere about.
     """
     with client.stream("GET", url, **kwargs) as resp:
         if resp.status_code >= 400:
@@ -389,7 +387,8 @@ def _get_capped(client: httpx.Client, url: str, **kwargs) -> bytes | None:
         for chunk in resp.iter_bytes():
             body += chunk
             if len(body) > MAX_BYTES:
-                raise ValueError(f"identifier API answer for {url} exceeds {MAX_BYTES} bytes")
+                logger.debug("identifier API answer for %s exceeds %d bytes", url, MAX_BYTES)
+                return None
     return bytes(body)
 
 
@@ -417,38 +416,26 @@ def _doi_title(client: httpx.Client, url: str) -> str | None:
 
 
 # Both shapes arXiv has minted: YYMM.NNNNN since 2007, and before that
-# archive[.SUBJECT-CLASS]/YYMMNNN (hep-th/9711200, math.GT/0309136). The export
-# API takes either in id_list.
+# archive[.SUBJECT-CLASS]/YYMMNNN (hep-th/9711200, math.GT/0309136).
 _ARXIV_ID_RE = re.compile(r"(\d{4}\.\d{4,5}|[a-z]+(?:-[a-z]+)*(?:\.[A-Z]{2})?/\d{7})")
 
 
 def _arxiv_title(client: httpx.Client, url: str) -> str | None:
-    """Resolve an arXiv id through the export API, or its abstract page if that fails.
+    """Read a paper's title from its abstract page on export.arxiv.org.
 
-    The API answers 429 under load and can take longer than the client's timeout.
-    A PDF link has no page to scrape after that, so the paper kept its URL as title.
+    arXiv sets that site aside for programs. Its query API answers 429 under load
+    and can outlast the client's timeout, which left PDF links with no title. The
+    page's own `<title>` puts the id in front, so the citation metadata is read.
     """
     m = _ARXIV_ID_RE.search(urlsplit(url).path)
     if not m:
         return None
-    try:
-        body = _get_capped(
-            client,
-            "http://export.arxiv.org/api/query",
-            params={"id_list": m.group(1)},
-            follow_redirects=True,
-        )
-    except httpx.TransportError as e:
-        logger.debug("arXiv API gave no answer for %s: %s", url, e)
-        body = None
+    body = _get_capped(client, f"https://export.arxiv.org/abs/{m.group(1)}")
     if body is None:
-        # Instead of the page scrape, not ahead of it: the URL itself ends the
-        # lookup as unresolved, so a dead arXiv still costs two requests, not three.
-        return _arxiv_abstract_title(client, m.group(1)) or url
-    ns = {"atom": "http://www.w3.org/2005/Atom"}
-    # Scope to <entry>: the feed carries its own <title> that is not the paper's.
-    entry = ElementTree.fromstring(body).find("atom:entry/atom:title", ns)
-    return entry.text.strip() if entry is not None and entry.text else None
+        return None
+    meta = BeautifulSoup(body, "html.parser").find("meta", attrs={"name": "citation_title"})
+    title = meta.get("content") if meta is not None else None
+    return title.strip() if isinstance(title, str) else None
 
 
 def _pubmed_title(client: httpx.Client, url: str) -> str | None:
@@ -493,24 +480,6 @@ def _preprint_title(client: httpx.Client, url: str) -> str | None:
     if not m:
         return None
     return _doi_title(client, f"https://doi.org/{m.group(1)}")
-
-
-def _arxiv_abstract_title(client: httpx.Client, arxiv_id: str) -> str | None:
-    """The title an abstract page states in its citation metadata.
-
-    Asked of export.arxiv.org, the mirror arXiv keeps for programs. Not the page's
-    `<title>`, which puts the id in front.
-    """
-    try:
-        body = _get_capped(client, f"https://export.arxiv.org/abs/{arxiv_id}")
-    except httpx.TransportError as e:
-        logger.debug("arXiv mirror gave no answer for %s: %s", arxiv_id, e)
-        return None
-    if body is None:
-        return None
-    meta = BeautifulSoup(body, "html.parser").find("meta", attrs={"name": "citation_title"})
-    title = meta.get("content") if meta is not None else None
-    return title.strip() if isinstance(title, str) else None
 
 
 def _github_title(client: httpx.Client, url: str) -> str | None:
@@ -567,10 +536,7 @@ _RESOLVERS: dict[str, Callable[[httpx.Client, str], str | None]] = {
 
 
 def _identifier_title(client: httpx.Client, url: str) -> str | None:
-    """Resolve via an identifier API when the host serves identifiers, else None.
-
-    The URL itself means unresolved with nothing left to ask: the page is not scraped.
-    """
+    """Resolve via an identifier API when the host serves identifiers, else None."""
     resolver = _RESOLVERS.get((urlsplit(url).hostname or "").lower())
     if resolver is None:
         return None

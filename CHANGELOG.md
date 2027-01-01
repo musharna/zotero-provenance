@@ -108,8 +108,9 @@ Read the index for *what changed*; read the entry for *why*.
   it" had no tool behind it; it now names this one. A recorded page hash is restored
   too, or the next hashing pass would replace it with today's page.
 - **An arXiv PDF kept its link as title when the arXiv API refused or timed out.** 29
-  of 93 such links in December. The title now comes from the abstract page on arXiv's
-  mirror for programs.
+  of 93 such links in December. The title now comes from the abstract page on
+  `export.arxiv.org`, the site arXiv sets aside for programs, in one request. The API
+  is no longer used, nor `defusedxml`, which only its answers needed.
 - **An API key in a link's query is no longer stored** (`?exaApiKey=…`, `access_token`,
   a Google `key=AIza…`). `token`, `key` and `sig` with any other value are kept: most
   are part of the address. Links already stored are not changed.
