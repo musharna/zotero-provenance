@@ -8,7 +8,7 @@ python -m pytest -q          # network-free; ~3 minutes
 ruff check scripts tests dev
 ```
 
-The 10 live tests reach the real internet and are opted *into* with
+The 11 live tests reach the real internet and are opted *into* with
 `-m live`. Never point them at a production library: set
 `ZOTERO_CAPTURE_STATE_DIR` to a scratch directory and check `env | grep ^ZOTERO_`
 first. `dev/probe_root.sh` runs a deployed root with every side-effect channel

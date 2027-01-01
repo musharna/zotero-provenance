@@ -95,8 +95,10 @@ def strip_ansi(text: str) -> str:
 
 _LINKIFY = LinkifyIt()
 # Only real schemes. Fuzzy matching would linkify "example.com" and bare emails,
-# which are not citations and would flood the collection.
-_LINKIFY.set({"fuzzy_link": False, "fuzzy_email": False, "fuzzy_ip": False})
+# which are not citations and would flood the collection. `url_auth`: since 3.0.0
+# a URL with userinfo ends at the user name unless it is set ("https://user@host/a"
+# was read as "https://user"); older versions ignore it.
+_LINKIFY.set({"fuzzy_link": False, "fuzzy_email": False, "fuzzy_ip": False, "url_auth": True})
 
 # How far past its scheme linkify will scan one match. linkify-it-py 2.2.1 added
 # this bound (a ReDoS guard) and ends a longer URL AT it, mid-address. The value
@@ -247,6 +249,14 @@ TRACKING_PARAMS = frozenset(
     }
 )
 
+# A query field that holds a login, by its name (lower case, letters and digits
+# only). `key`, `token` and `sig` are not here: most hold an id or a signature
+# that is part of the address. Google's keys travel as `key=`, so those are known
+# by their value.
+CREDENTIAL_NAMES = frozenset({"password", "passwd"})
+CREDENTIAL_NAME_ENDINGS = ("apikey", "accesstoken", "authtoken", "clientsecret")
+_GOOGLE_API_KEY_RE = re.compile(r"AIza[0-9A-Za-z_-]{35}")
+
 EXCLUDE_HOSTS_EXACT = frozenset({"localhost", "127.0.0.1", "0.0.0.0"})  # nosec B104 - deny-list, not a bind
 TS_NET_SUFFIX = ".ts.net"
 
@@ -332,12 +342,13 @@ _SURROGATE_RE = re.compile("[\ud800-\udfff]")
 def canonicalize(raw: str) -> str:
     """Apply spec D7: lowercase host, strip fragment, strip trailing slash, drop tracking params.
 
-    Userinfo is dropped too: it is a credential, not part of what was cited.
+    Userinfo and API keys in the query are dropped too: a credential is not part
+    of what was cited.
     Non-ASCII is written in its encoded form ("%C3%BC", "xn--..."): the parser
     hands a link destination over that way and prose as typed, so one source
     cited both ways was two items.
 
-    Byte-preserving except for the six things it is asked to change. It used to
+    Byte-preserving except for the things it is asked to change. It used to
     undo one layer of "&amp;" escaping here as well, so that a URL lifted out of
     rendered markup deduped against the same source written plainly. That belongs
     to the parser, not here: a literal "&amp;" is legal URL data, and nothing at
@@ -379,7 +390,7 @@ def canonicalize(raw: str) -> str:
         path = path.rstrip("/")
     elif path == "/":
         path = ""
-    query = _percent_encode_non_ascii(_drop_tracking_params(parts.query))
+    query = _percent_encode_non_ascii(_drop_query_fields(parts.query))
     return urlunsplit((parts.scheme.lower(), netloc, _percent_encode_non_ascii(path), query, ""))
 
 
@@ -412,8 +423,8 @@ def _percent_encode_non_ascii(text: str) -> str:
     )
 
 
-def _drop_tracking_params(query: str) -> str:
-    """Remove tracking fields, leaving every surviving byte exactly as it came.
+def _drop_query_fields(query: str) -> str:
+    """Remove tracking and credential fields, leaving every surviving byte exactly as it came.
 
     Splitting on "&" and rejoining rather than parse_qsl + urlencode, because
     that round trip rewrites what it was not asked to touch: a valueless field
@@ -424,13 +435,27 @@ def _drop_tracking_params(query: str) -> str:
     """
     if not query:
         return ""
-    kept = [field for field in query.split("&") if not _is_tracking_field(field)]
+    kept = [
+        field
+        for field in query.split("&")
+        if not _is_tracking_field(field) and not _is_credential_field(field)
+    ]
     return "&".join(kept)
 
 
 def _is_tracking_field(field: str) -> bool:
     name = unquote_plus(field.split("=", 1)[0]).lower()
     return name in TRACKING_PARAMS or name.startswith(TRACKING_PREFIXES)
+
+
+def _is_credential_field(field: str) -> bool:
+    name, _, value = field.partition("=")
+    name = re.sub(r"[^a-z0-9]", "", unquote_plus(name).lower())
+    return (
+        name in CREDENTIAL_NAMES
+        or name.endswith(CREDENTIAL_NAME_ENDINGS)
+        or _GOOGLE_API_KEY_RE.fullmatch(value) is not None
+    )
 
 
 def extract_urls(text: str) -> list[str]:

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import gzip
 import ipaddress
+from pathlib import Path
 
 import httpx
 import pytest
 
+from zotero_capture import title_fetcher
 from zotero_capture.title_fetcher import MAX_BYTES, build_fetch_client, fetch_title
 
 
@@ -218,11 +221,10 @@ def test_live_real_doi_resolves_to_its_article_title(live_client):
     assert "functional enrichment analysis" in title.lower(), title
 
 
-ARXIV_ATOM = """<?xml version="1.0" encoding="UTF-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
-  <title>ArXiv Query Feed</title>
-  <entry><title>Attention Is All You Need</title></entry>
-</feed>"""
+ARXIV_PAGE = (
+    "<html><head><title>[1706.03762] Attention Is All You Need</title>"
+    '<meta name="citation_title" content="Attention Is All You Need"></head></html>'
+)
 
 
 def _json_client(payload, *, status=200):
@@ -232,26 +234,12 @@ def _json_client(payload, *, status=200):
     return httpx.Client(transport=httpx.MockTransport(handler))
 
 
-def test_arxiv_is_resolved_by_its_api_not_by_scraping():
-    def handler(req: httpx.Request) -> httpx.Response:
-        if "export.arxiv.org" in str(req.url):
-            return httpx.Response(200, text=ARXIV_ATOM)
-        return httpx.Response(200, html="<html><title>arXiv landing</title></html>")
-
-    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+def test_an_arxiv_title_is_the_citation_metadata_not_the_page_title():
+    """The page's own <title> puts the id in front of the paper's."""
+    transport = httpx.MockTransport(lambda r: httpx.Response(200, html=ARXIV_PAGE))
+    with httpx.Client(transport=transport) as client:
         got = fetch_title("https://arxiv.org/abs/1706.03762", client=client)
     assert got == "Attention Is All You Need"
-
-
-def test_arxiv_feed_level_title_is_not_mistaken_for_the_paper():
-    """The Atom feed has its own <title>; only the <entry> title is the paper."""
-
-    def handler(req: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, text=ARXIV_ATOM)
-
-    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        got = fetch_title("https://arxiv.org/abs/1706.03762", client=client)
-    assert got != "ArXiv Query Feed"
 
 
 def test_pubmed_is_resolved_by_esummary():
@@ -672,3 +660,52 @@ def test_a_closing_tag_inside_a_script_does_not_win():
     )
     with httpx.Client(transport=_serve(body)) as client:
         assert fetch_title("https://fixturehost.org/x", client=client) == "The Real One"
+
+
+@pytest.mark.parametrize(
+    "url", ["https://arxiv.org/pdf/2505.22337v2", "https://arxiv.org/abs/2505.22337"]
+)
+def test_an_arxiv_title_costs_one_request_to_the_abstract_page(url) -> None:
+    """A PDF link has nothing to scrape, and the query API refused or timed out."""
+    page = gzip.decompress((Path(__file__).parent / "fixtures/real_arxiv_abs.html.gz").read_bytes())
+    asked: list[str] = []
+
+    def arxiv(request: httpx.Request) -> httpx.Response:
+        asked.append(f"{request.headers['host']}{request.url.path}")
+        if asked[-1] == "export.arxiv.org/abs/2505.22337":
+            return httpx.Response(200, content=page, headers={"content-type": "text/html"})
+        return httpx.Response(429, text="Rate exceeded.")
+
+    with build_fetch_client(transport=httpx.MockTransport(arxiv), resolve=_public) as client:
+        title = fetch_title(url, client=client)
+    assert title == "Learning to Infer Parameterized Representations of Plants from 3D Scans"
+    assert asked == ["export.arxiv.org/abs/2505.22337"]
+
+
+@pytest.mark.parametrize("answer", [429, "timeout", "no title", "oversized"])
+@pytest.mark.parametrize("kind", ["pdf", "abs"])
+def test_a_dead_arxiv_costs_the_lookup_and_the_scrape_and_no_more(answer, kind) -> None:
+    """Each request can use the whole time one title is given, on the Stop hook's path."""
+    asked: list[str] = []
+
+    def arxiv(request: httpx.Request) -> httpx.Response:
+        asked.append(f"{request.headers['host']}{request.url.path}")
+        if answer == "timeout":
+            raise httpx.ReadTimeout("slow", request=request)
+        if answer == "no title":
+            return httpx.Response(200, html="<html><p>Wait</p></html>")
+        if answer == "oversized":
+            return httpx.Response(200, html="<p>" + "x" * (title_fetcher.MAX_BYTES + 1))
+        return httpx.Response(answer)
+
+    url = f"https://arxiv.org/{kind}/2505.22337"
+    with build_fetch_client(transport=httpx.MockTransport(arxiv), resolve=_public) as client:
+        assert fetch_title(url, client=client) == url
+    assert asked == ["export.arxiv.org/abs/2505.22337", f"arxiv.org/{kind}/2505.22337"]
+
+
+@pytest.mark.live
+def test_the_arxiv_mirror_still_states_a_citation_title() -> None:
+    with build_fetch_client(timeout=10) as client:
+        title = title_fetcher._arxiv_title(client, "https://arxiv.org/pdf/1706.03762v5")
+    assert title == "Attention Is All You Need"

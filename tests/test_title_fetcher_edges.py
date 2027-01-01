@@ -417,10 +417,7 @@ def test_a_redirect_that_was_not_followed_is_not_the_page(status: int):
 # --- 6. the edges of the resolver and decoding fixes (fixwave, 2026-12-19) ----
 
 
-_ATOM = (
-    '<feed xmlns="http://www.w3.org/2005/Atom"><title>query</title>'
-    "<entry><title>{}</title></entry></feed>"
-)
+_ARXIV_PAGE = '<html><head><meta name="citation_title" content="{}"></head></html>'
 
 
 @pytest.mark.parametrize(
@@ -433,18 +430,18 @@ _ATOM = (
         ("/abs/cond-mat/0102536v1", "cond-mat/0102536"),
     ],
 )
-def test_both_arxiv_id_shapes_reach_the_export_api(path: str, arxiv_id: str):
+def test_both_arxiv_id_shapes_reach_the_export_site(path: str, arxiv_id: str):
     """Old-style ids carry an archive, a hyphen or a subject class, and a slash.
-    The pattern took only YYMM.NNNNN, so these never reached the export API."""
-    asked: list[str | None] = []
+    The pattern took only YYMM.NNNNN, so these were never looked up."""
+    asked: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        asked.append(request.url.params.get("id_list"))
-        return httpx.Response(200, text=_ATOM.format(f"Paper {arxiv_id}"))
+        asked.append(str(request.url))
+        return httpx.Response(200, html=_ARXIV_PAGE.format(f"Paper {arxiv_id}"))
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         assert tf._arxiv_title(client, f"https://arxiv.org{path}") == f"Paper {arxiv_id}"
-    assert asked == [arxiv_id]
+    assert asked == [f"https://export.arxiv.org/abs/{arxiv_id}"]
 
 
 def _doi_answer_of(size: int) -> bytes:

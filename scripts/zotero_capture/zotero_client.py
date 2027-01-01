@@ -685,6 +685,15 @@ class ZoteroClient:
         return True
 
 
+def recorded_content_hash(data: dict[str, Any]) -> str:
+    """The digest `record_content_hash` left in an item's `extra`, or ""."""
+    for line in (data.get("extra") or "").split("\n"):
+        prefix, _, digest = line.strip().partition(" ")
+        if prefix == ZoteroClient.EXTRA_HASH_PREFIX and re.fullmatch(r"[0-9a-f]{64}", digest):
+            return digest
+    return ""
+
+
 def _title_is_real(data: dict[str, Any]) -> bool:
     """Whether the stored title is metadata rather than the URL fallback."""
     title = (data.get("title") or "").strip()

@@ -162,8 +162,8 @@ def test_check_deps_passes_a_complete_interpreter_and_names_a_missing_package(
     assert lines[1:] == [f"zotero-provenance: {sys.executable} cannot import: httpx", FIX_HINT]
 
 
-def test_check_deps_names_a_missing_defusedxml(tmp_path: Path) -> None:
-    env = _env(tmp_path, PYTHONPATH=str(_shadow(tmp_path, "defusedxml")))
+def test_check_deps_names_a_missing_markdown_it(tmp_path: Path) -> None:
+    env = _env(tmp_path, PYTHONPATH=str(_shadow(tmp_path, "markdown_it")))
 
     # The capture entry point really cannot start without it.
     probe = subprocess.run(
@@ -174,7 +174,7 @@ def test_check_deps_names_a_missing_defusedxml(tmp_path: Path) -> None:
         timeout=60,
     )
     assert probe.returncode == 1
-    assert "ModuleNotFoundError: No module named 'defusedxml'" in probe.stderr
+    assert "ModuleNotFoundError: No module named 'markdown_it'" in probe.stderr
 
     # Positive control: unshadowed, the check passes.
     ok_log = tmp_path / "ok.log"
@@ -185,7 +185,7 @@ def test_check_deps_names_a_missing_defusedxml(tmp_path: Path) -> None:
     refused = _check_deps(sys.executable, log, env)
     with known_defect():
         assert refused.returncode == 1
-    assert json.loads(log.read_text().splitlines()[0])["missing"] == "defusedxml"
+    assert json.loads(log.read_text().splitlines()[0])["missing"] == "markdown_it"
 
 
 def test_check_deps_refuses_an_interpreter_that_does_not_exist(tmp_path: Path) -> None:
@@ -209,7 +209,7 @@ def test_check_deps_refuses_an_interpreter_that_does_not_exist(tmp_path: Path) -
 
 
 @requires_jq
-def test_stop_hook_records_a_missing_defusedxml_rather_than_a_traceback(
+def test_stop_hook_records_a_missing_markdown_it_rather_than_a_traceback(
     tmp_path: Path,
 ) -> None:
     text = "see https://fixturehost.org/paper"
@@ -227,14 +227,14 @@ def test_stop_hook_records_a_missing_defusedxml_rather_than_a_traceback(
     env = _env(
         tmp_path / "b",
         ZOTERO_PROVENANCE_PYTHON=sys.executable,
-        PYTHONPATH=str(_shadow(tmp_path, "defusedxml")),
+        PYTHONPATH=str(_shadow(tmp_path, "markdown_it")),
     )
     proc = _run_stop_hook(env, text)
     assert proc.returncode == 0
     log = Path(env["ZOTERO_CAPTURE_STATE_DIR"]) / "capture.log"
     with known_defect():
         assert "Traceback" not in log.read_text()
-    assert [r.get("missing") for r in _log_records(log)] == ["defusedxml"]
+    assert [r.get("missing") for r in _log_records(log)] == ["markdown_it"]
 
 
 @requires_jq

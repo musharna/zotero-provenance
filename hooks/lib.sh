@@ -65,12 +65,11 @@ zp_timeout() {
 # they have no reason to be reading. Returns non-zero and names the fix.
 #
 # The list is every module-scope runtime import (pyproject's dependencies, by
-# import name). It omitted defusedxml, which title_fetcher imports, so a
-# missing defusedxml passed the check and the hook died on the very traceback
-# this function exists to prevent.
+# import name). One left out passes this check, and the hook dies on the very
+# traceback this function exists to prevent.
 zp_check_deps() {
 	local py="$1" log="$2"
-	local need="httpx bs4 idna linkify_it markdown_it defusedxml"
+	local need="httpx bs4 idna linkify_it markdown_it"
 	local missing status
 	# shellcheck disable=SC2086 # $need is a word list, split on purpose
 	missing="$("$py" - $need <<-'PYEOF' 2>/dev/null

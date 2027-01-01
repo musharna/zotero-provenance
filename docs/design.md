@@ -12,13 +12,13 @@ the link and far more reliable, because the pages behind them are among the most
 aggressively bot-walled the plugin meets (`pubmed` and `arxiv` refuse a plain fetch
 outright, and most captured arXiv links are PDFs that have no title to scrape at all).
 
-| host                         | resolved via                       |
-| ---------------------------- | ---------------------------------- |
-| `doi.org`                    | DOI content negotiation (CSL JSON) |
-| `arxiv.org`                  | arXiv export API                   |
-| `pubmed.ncbi.nlm.nih.gov`    | NCBI E-utilities                   |
-| `biorxiv.org`, `medrxiv.org` | the DOI embedded in the URL path   |
-| `github.com`                 | GitHub repo API                    |
+| host                         | resolved via                             |
+| ---------------------------- | ---------------------------------------- |
+| `doi.org`                    | DOI content negotiation (CSL JSON)       |
+| `arxiv.org`                  | its abstract page on arXiv's export site |
+| `pubmed.ncbi.nlm.nih.gov`    | NCBI E-utilities                         |
+| `biorxiv.org`, `medrxiv.org` | the DOI embedded in the URL path         |
+| `github.com`                 | GitHub repo API                          |
 
 Resolution is an optimisation, never a new point of failure: if any of it fails, the
 ordinary scrape still runs as a fallback. Dead or private GitHub repos 404 and stay
@@ -143,11 +143,28 @@ and writes detail to `health-errors.log`. A log that is readable but unparseable
 or whose tail has stopped being parseable, also says so: unassessable is not
 healthy.
 
+## One index per machine
+
+Whether a source is new is answered by a local index, not by asking Zotero, which has
+no search by URL. So a machine whose index does not know an item files it again. That
+happens on a second machine, after a lost state directory, and between two machines
+that capture into one collection.
+
+`scripts/rebuild_index.py` reads the collection and adds a row for every item the index
+lacks, with its first and last `seen:` date and its page hash. Run it on a new machine
+before first use; where two machines share a collection, run it on each now and then.
+It changes nothing in Zotero and leaves existing rows alone. Items already filed twice
+are counted, not merged. How much of a page a restored hash covers is not recorded on
+the item, so the row says so (`hash_bytes` -1).
+
 ## What is not captured
 
 `localhost`, tailnet (`*.ts.net`), and private-range IPs are dropped, so internal
 dashboards and local dev servers never reach your library. Tracking parameters
-(`utm_*`, `fbclid`, `gclid`, …) are stripped before storing.
+(`utm_*`, `fbclid`, `gclid`, …) are stripped before storing, and so are logins: a
+`user:password@` part and query fields that hold an API key or access token. A field
+called only `token`, `key` or `sig` is kept unless its value is a Google API key,
+because most are part of the address.
 
 Page machinery is dropped too: font CDNs, DNS-over-HTTPS endpoints, analytics
 beacons, and URLs whose path ends in an asset extension (`.css`, `.js`, `.png`,
@@ -295,7 +312,7 @@ proves forwarding by behaviour rather than by grep.
 
 ### Tests
 
-The default suite needs no network. The 10 live ones are opted _into_
+The default suite needs no network. The 11 live ones are opted _into_
 with `-m live` rather than out of — `addopts = -m "not live"` is set, because
 they used to run on a bare `pytest -q` and reach the internet despite the README
 promising otherwise. The hook tests execute the real shell scripts as

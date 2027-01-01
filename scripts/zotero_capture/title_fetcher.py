@@ -12,7 +12,6 @@ import socket
 import time
 from collections.abc import Callable, Sequence
 from urllib.parse import urlsplit
-from defusedxml import ElementTree  # arXiv Atom is remote input
 
 import httpx
 from bs4 import BeautifulSoup, UnicodeDammit
@@ -378,7 +377,7 @@ def _get_capped(client: httpx.Client, url: str, **kwargs) -> bytes | None:
     """GET an identifier API's answer, read no further than a page would be.
 
     None for an error status, or for an answer larger than MAX_BYTES: a
-    truncated JSON or Atom document cannot be parsed, so there is nothing to
+    truncated JSON document cannot be parsed, so there is nothing to
     keep, and stopping the read is the point -- `client.get` buffered all of it.
     """
     with client.stream("GET", url, **kwargs) as resp:
@@ -417,28 +416,26 @@ def _doi_title(client: httpx.Client, url: str) -> str | None:
 
 
 # Both shapes arXiv has minted: YYMM.NNNNN since 2007, and before that
-# archive[.SUBJECT-CLASS]/YYMMNNN (hep-th/9711200, math.GT/0309136). The export
-# API takes either in id_list.
+# archive[.SUBJECT-CLASS]/YYMMNNN (hep-th/9711200, math.GT/0309136).
 _ARXIV_ID_RE = re.compile(r"(\d{4}\.\d{4,5}|[a-z]+(?:-[a-z]+)*(?:\.[A-Z]{2})?/\d{7})")
 
 
 def _arxiv_title(client: httpx.Client, url: str) -> str | None:
-    """Resolve an arXiv id through the export API (the abs page 403s a plain fetch)."""
+    """Read a paper's title from its abstract page on export.arxiv.org.
+
+    arXiv sets that site aside for programs. Its query API answers 429 under load
+    and can outlast the client's timeout, which left PDF links with no title. The
+    page's own `<title>` puts the id in front, so the citation metadata is read.
+    """
     m = _ARXIV_ID_RE.search(urlsplit(url).path)
     if not m:
         return None
-    body = _get_capped(
-        client,
-        "http://export.arxiv.org/api/query",
-        params={"id_list": m.group(1)},
-        follow_redirects=True,
-    )
+    body = _get_capped(client, f"https://export.arxiv.org/abs/{m.group(1)}")
     if body is None:
         return None
-    ns = {"atom": "http://www.w3.org/2005/Atom"}
-    # Scope to <entry>: the feed carries its own <title> that is not the paper's.
-    entry = ElementTree.fromstring(body).find("atom:entry/atom:title", ns)
-    return entry.text.strip() if entry is not None and entry.text else None
+    meta = BeautifulSoup(body, "html.parser").find("meta", attrs={"name": "citation_title"})
+    title = meta.get("content") if meta is not None else None
+    return title.strip() if isinstance(title, str) else None
 
 
 def _pubmed_title(client: httpx.Client, url: str) -> str | None:
