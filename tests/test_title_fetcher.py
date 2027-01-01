@@ -702,18 +702,27 @@ def test_an_arxiv_title_comes_from_the_abstract_page_when_the_api_fails(api, url
     assert asked == ["export.arxiv.org/api/query", "export.arxiv.org/abs/2505.22337"]
 
 
-@pytest.mark.parametrize("mirror", [b"<html><title>Wait</title></html>", None])
-def test_an_arxiv_pdf_neither_arxiv_service_can_name_stays_unresolved(mirror) -> None:
-    def arxiv(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/query":
-            return httpx.Response(429)
-        if request.url.path.startswith("/abs/"):
-            return httpx.Response(200, content=mirror) if mirror else httpx.Response(503)
-        return httpx.Response(200, content=b"%PDF-1.5", headers={"content-type": "application/pdf"})
+@pytest.mark.parametrize("api", [429, "timeout"])
+@pytest.mark.parametrize("mirror", ["no title", 503, "timeout"])
+@pytest.mark.parametrize("kind", ["pdf", "abs"])
+def test_a_dead_arxiv_costs_two_requests_and_leaves_the_link_unresolved(api, mirror, kind) -> None:
+    """Each request can use the whole time one title is given, so the mirror takes the
+    place of the page scrape. Asked as well, it made a third wait."""
+    asked: list[str] = []
 
-    url = "https://arxiv.org/pdf/2505.22337"
+    def arxiv(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        answer = api if request.url.path == "/api/query" else mirror
+        if answer == "timeout":
+            raise httpx.ReadTimeout("slow", request=request)
+        if answer == "no title":
+            return httpx.Response(200, content=b"<html><title>Wait</title></html>")
+        return httpx.Response(answer)
+
+    url = f"https://arxiv.org/{kind}/2505.22337"
     with build_fetch_client(transport=httpx.MockTransport(arxiv), resolve=_public) as client:
         assert fetch_title(url, client=client) == url
+    assert asked == ["/api/query", "/abs/2505.22337"]
 
 
 @pytest.mark.live

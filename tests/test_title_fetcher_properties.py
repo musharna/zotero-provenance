@@ -432,8 +432,9 @@ def test_a_malformed_payload_is_no_title_never_an_exception(url: str):
 )
 def test_an_api_error_status_is_no_title(url: str, status: int):
     transport = httpx.MockTransport(lambda r: httpx.Response(status, json={"title": "x"}))
+    unresolved = url if "arxiv.org" in url else None  # arXiv's mirror was asked too
     with httpx.Client(transport=transport) as client:
-        assert _identifier_title(client, url) is None
+        assert _identifier_title(client, url) == unresolved
 
 
 @pytest.mark.parametrize(

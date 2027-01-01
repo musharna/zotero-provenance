@@ -442,7 +442,9 @@ def _arxiv_title(client: httpx.Client, url: str) -> str | None:
         logger.debug("arXiv API gave no answer for %s: %s", url, e)
         body = None
     if body is None:
-        return _arxiv_abstract_title(client, m.group(1))
+        # Instead of the page scrape, not ahead of it: the URL itself ends the
+        # lookup as unresolved, so a dead arXiv still costs two requests, not three.
+        return _arxiv_abstract_title(client, m.group(1)) or url
     ns = {"atom": "http://www.w3.org/2005/Atom"}
     # Scope to <entry>: the feed carries its own <title> that is not the paper's.
     entry = ElementTree.fromstring(body).find("atom:entry/atom:title", ns)
@@ -499,7 +501,11 @@ def _arxiv_abstract_title(client: httpx.Client, arxiv_id: str) -> str | None:
     Asked of export.arxiv.org, the mirror arXiv keeps for programs. Not the page's
     `<title>`, which puts the id in front.
     """
-    body = _get_capped(client, f"https://export.arxiv.org/abs/{arxiv_id}")
+    try:
+        body = _get_capped(client, f"https://export.arxiv.org/abs/{arxiv_id}")
+    except httpx.TransportError as e:
+        logger.debug("arXiv mirror gave no answer for %s: %s", arxiv_id, e)
+        return None
     if body is None:
         return None
     meta = BeautifulSoup(body, "html.parser").find("meta", attrs={"name": "citation_title"})
@@ -561,7 +567,10 @@ _RESOLVERS: dict[str, Callable[[httpx.Client, str], str | None]] = {
 
 
 def _identifier_title(client: httpx.Client, url: str) -> str | None:
-    """Resolve via an identifier API when the host serves identifiers, else None."""
+    """Resolve via an identifier API when the host serves identifiers, else None.
+
+    The URL itself means unresolved with nothing left to ask: the page is not scraped.
+    """
     resolver = _RESOLVERS.get((urlsplit(url).hostname or "").lower())
     if resolver is None:
         return None
