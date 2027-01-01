@@ -377,9 +377,10 @@ def _clean_title(title: str) -> str:
 def _get_capped(client: httpx.Client, url: str, **kwargs) -> bytes | None:
     """GET an identifier API's answer, read no further than a page would be.
 
-    None for an error status, or for an answer larger than MAX_BYTES: a
+    None for an error status. ValueError for an answer larger than MAX_BYTES: a
     truncated JSON or Atom document cannot be parsed, so there is nothing to
     keep, and stopping the read is the point -- `client.get` buffered all of it.
+    The two differ because a refusal is worth asking elsewhere about.
     """
     with client.stream("GET", url, **kwargs) as resp:
         if resp.status_code >= 400:
@@ -388,8 +389,7 @@ def _get_capped(client: httpx.Client, url: str, **kwargs) -> bytes | None:
         for chunk in resp.iter_bytes():
             body += chunk
             if len(body) > MAX_BYTES:
-                logger.debug("identifier API answer for %s exceeds %d bytes", url, MAX_BYTES)
-                return None
+                raise ValueError(f"identifier API answer for {url} exceeds {MAX_BYTES} bytes")
     return bytes(body)
 
 
