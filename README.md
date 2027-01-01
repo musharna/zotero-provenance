@@ -100,6 +100,14 @@ local index, never sent to Zotero.
 python3 scripts/show_claims.py --search retraction
 ```
 
+**Rebuild a lost index, or start on a second machine.** Each machine keeps its own
+index, and a source missing from it is filed again.
+
+```
+python3 scripts/rebuild_index.py            # what it would add
+python3 scripts/rebuild_index.py --apply    # add it from the collection
+```
+
 **Retry failed writes.** A failed Zotero write is queued, not dropped.
 
 ```
@@ -108,6 +116,7 @@ python3 scripts/drain_queue.py
 
 Details: [page hashing](docs/design.md#proving-a-page-still-says-what-it-said),
 [claims](docs/design.md#what-a-source-was-cited-for),
+[the index](docs/design.md#one-index-per-machine),
 [the retry queue](docs/design.md#known-limitations).
 
 ## Configuration
@@ -161,7 +170,7 @@ pip install -e ".[dev]"
 python3 -m pytest -q
 ```
 
-About 4,300 tests run by default and need no network. Ten live tests are opted
+About 4,300 tests run by default and need no network. Eleven live tests are opted
 into with `-m live`. Design rationale, the deployed-root probe, and live-test
 setup: [docs/design.md](docs/design.md). Contributions: [CONTRIBUTING.md](CONTRIBUTING.md).
 

@@ -423,18 +423,26 @@ _ARXIV_ID_RE = re.compile(r"(\d{4}\.\d{4,5}|[a-z]+(?:-[a-z]+)*(?:\.[A-Z]{2})?/\d
 
 
 def _arxiv_title(client: httpx.Client, url: str) -> str | None:
-    """Resolve an arXiv id through the export API (the abs page 403s a plain fetch)."""
+    """Resolve an arXiv id through the export API, or its abstract page if that fails.
+
+    The API answers 429 under load and can take longer than the client's timeout.
+    A PDF link has no page to scrape after that, so the paper kept its URL as title.
+    """
     m = _ARXIV_ID_RE.search(urlsplit(url).path)
     if not m:
         return None
-    body = _get_capped(
-        client,
-        "http://export.arxiv.org/api/query",
-        params={"id_list": m.group(1)},
-        follow_redirects=True,
-    )
+    try:
+        body = _get_capped(
+            client,
+            "http://export.arxiv.org/api/query",
+            params={"id_list": m.group(1)},
+            follow_redirects=True,
+        )
+    except httpx.TransportError as e:
+        logger.debug("arXiv API gave no answer for %s: %s", url, e)
+        body = None
     if body is None:
-        return None
+        return _arxiv_abstract_title(client, m.group(1))
     ns = {"atom": "http://www.w3.org/2005/Atom"}
     # Scope to <entry>: the feed carries its own <title> that is not the paper's.
     entry = ElementTree.fromstring(body).find("atom:entry/atom:title", ns)
@@ -483,6 +491,20 @@ def _preprint_title(client: httpx.Client, url: str) -> str | None:
     if not m:
         return None
     return _doi_title(client, f"https://doi.org/{m.group(1)}")
+
+
+def _arxiv_abstract_title(client: httpx.Client, arxiv_id: str) -> str | None:
+    """The title an abstract page states in its citation metadata.
+
+    Asked of export.arxiv.org, the mirror arXiv keeps for programs. Not the page's
+    `<title>`, which puts the id in front.
+    """
+    body = _get_capped(client, f"https://export.arxiv.org/abs/{arxiv_id}")
+    if body is None:
+        return None
+    meta = BeautifulSoup(body, "html.parser").find("meta", attrs={"name": "citation_title"})
+    title = meta.get("content") if meta is not None else None
+    return title.strip() if isinstance(title, str) else None
 
 
 def _github_title(client: httpx.Client, url: str) -> str | None:

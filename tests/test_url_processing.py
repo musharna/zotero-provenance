@@ -636,3 +636,48 @@ def test_every_spelling_of_an_escaped_ampersand_lands_on_the_plain_url(reference
     assert extract_urls("see https://fixturehost.org/a&sol;b now") == [
         "https://fixturehost.org/a&sol;b"
     ]
+
+
+GOOGLE_KEY = "AIza" + "x" * 35
+
+
+@pytest.mark.parametrize(
+    "cited, stored",
+    [
+        (
+            "https://mcp.exa.ai/mcp?exaApiKey=0f-not-real&tools=web",
+            "https://mcp.exa.ai/mcp?tools=web",
+        ),
+        ("https://fixturehost.org/v1?api_key=s3cret", "https://fixturehost.org/v1"),
+        ("https://fixturehost.org/v1?X-API-Key=s3cret&q=a", "https://fixturehost.org/v1?q=a"),
+        ("https://fixturehost.org/v1?q=a&access%5Ftoken=s3cret", "https://fixturehost.org/v1?q=a"),
+        ("https://fixturehost.org/v1?oauth_client_secret=s3cret", "https://fixturehost.org/v1"),
+        ("https://fixturehost.org/v1?authToken=s3cret", "https://fixturehost.org/v1"),
+        (
+            "https://fixturehost.org/login?user=a&password=s3cret",
+            "https://fixturehost.org/login?user=a",
+        ),
+        (f"https://fixturehost.org/maps?key={GOOGLE_KEY}&q=a", "https://fixturehost.org/maps?q=a"),
+    ],
+)
+def test_a_credential_in_the_query_is_not_stored(cited: str, stored: str) -> None:
+    assert canonicalize(cited) == stored
+    assert canonicalize(stored) == stored
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "collection_key=abcdefgh12345678abcdefgh",
+        "key=protein-folding",
+        "token=aGVsbG8%3D&sig=A%2FB",
+        "inviteToken=abc&pageToken=def",
+        "author=Smith&keywords=api",
+        "forgot_password=1",
+        f"key={GOOGLE_KEY}x",
+        f"q=key%20{GOOGLE_KEY}",
+    ],
+)
+def test_a_query_field_that_only_resembles_a_credential_is_kept(query: str) -> None:
+    url = f"https://fixturehost.org/x?{query}"
+    assert canonicalize(url) == url

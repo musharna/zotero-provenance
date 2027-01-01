@@ -99,6 +99,21 @@ Read the index for *what changed*; read the entry for *why*.
 
 ## [Unreleased]
 
+### A second machine filed every older source again
+
+- **`scripts/rebuild_index.py` rebuilds the index from the collection.** Each machine
+  keeps its own index, and one that starts empty takes every stored source for new.
+  Measured 2027-01-01 on a machine that took over in November: 2,997 of 11,397 items
+  known, 103 links filed twice. The refusal that said "delete this index to rebuild
+  it" had no tool behind it; it now names this one. A recorded page hash is restored
+  too, or the next hashing pass would replace it with today's page.
+- **An arXiv PDF kept its link as title when the arXiv API refused or timed out.** 29
+  of 93 such links in December. The title now comes from the abstract page on arXiv's
+  mirror for programs.
+- **An API key in a link's query is no longer stored** (`?exaApiKey=…`, `access_token`,
+  a Google `key=AIza…`). `token`, `key` and `sig` with any other value are kept: most
+  are part of the address. Links already stored are not changed.
+
 ### One non-English address was two items, depending on how it was cited
 
 - **Non-ASCII is stored encoded, however it was cited.** `[München](…/wiki/München)`

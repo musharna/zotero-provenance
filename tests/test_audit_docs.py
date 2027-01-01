@@ -251,10 +251,10 @@ def test_documented_console_scripts_and_module_entry_point_exist(tmp_path: Path)
 
 
 def test_live_test_counts_match_the_docs(tmp_path: Path) -> None:
-    """README: "Ten live tests are opted into with -m live"; design.md: "The 10 live
+    """README: "Eleven live tests are opted into with -m live"; design.md: "The 11 live
     ones" and "the two that write to Zotero"."""
-    assert "Ten live tests are opted" in README
-    assert "The default suite needs no network. The 10 live ones" in DESIGN
+    assert "Eleven live tests are opted" in README
+    assert "The default suite needs no network. The 11 live ones" in DESIGN
 
     def collect(*marker: str) -> list[str]:
         proc = subprocess.run(
@@ -278,7 +278,7 @@ def test_live_test_counts_match_the_docs(tmp_path: Path) -> None:
         return [ln for ln in proc.stdout.splitlines() if "::" in ln]
 
     live = collect("-m", "live")
-    assert len(live) == 10
+    assert len(live) == 11
     assert len([n for n in live if n.startswith("tests/test_zotero_client.py::")]) == 2
     # Negative control: the default run (addopts) deselects every one of them.
     default = collect()

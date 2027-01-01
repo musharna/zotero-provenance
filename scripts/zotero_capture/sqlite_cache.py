@@ -9,7 +9,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import NamedTuple, TypedDict, cast
 from urllib.parse import urlsplit
 
 SCHEMA = """
@@ -428,7 +428,8 @@ def bind_identity(
                 f"{rows} rows describe the other target, so reusing it would "
                 f"split sources or strand every key. Point "
                 f"ZOTERO_CAPTURE_STATE_DIR at a separate directory for this "
-                f"target, or delete this index to rebuild it."
+                f"target, or delete this index and run "
+                f"scripts/rebuild_index.py --apply."
             )
     stamp = (now or datetime.now(timezone.utc)).isoformat()
     with closing(_connect(db_path)) as conn:
@@ -461,6 +462,33 @@ def insert_url(db_path: Path, url_canonical: str, zotero_key: str, first_seen: d
             "INSERT OR IGNORE INTO url_index (url_canonical, zotero_key, first_seen, last_seen) VALUES (?, ?, ?, ?)",
             (url_canonical, zotero_key, iso, iso),
         )
+
+
+class FoundRow(NamedTuple):
+    """A source the library holds and the index does not, as its item records it."""
+
+    url_canonical: str
+    zotero_key: str
+    first_seen: str
+    last_seen: str
+    content_hash: str
+
+
+def insert_found_rows(db_path: Path, rows: list[FoundRow]) -> int:
+    """Add rows for items the index did not know. Returns how many went in.
+
+    A capture may claim one of these URLs while the collection is being read; its
+    row stays. `hash_bytes` keeps its default of -1, "length never recorded": an
+    item holds the digest and not how much of the page it covers.
+    """
+    with closing(_connect(db_path)) as conn, _write_transaction(conn):
+        cursor = conn.executemany(
+            "INSERT OR IGNORE INTO url_index"
+            " (url_canonical, zotero_key, first_seen, last_seen, content_hash)"
+            " VALUES (?, ?, ?, ?, ?)",
+            rows,
+        )
+        return cursor.rowcount
 
 
 def reserve_url(

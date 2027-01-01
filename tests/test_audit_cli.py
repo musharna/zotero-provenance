@@ -353,6 +353,7 @@ def test_triage_cut_off_by_sigterm_is_not_success(isolated, monkeypatch):
         pytest.param("verify_dois.py", ["--dry-run"], id="verify_dois.py"),
         pytest.param("drain_queue.py", ["--dry-run"], id="drain_queue.py"),
         pytest.param("verify_index.py", [], id="verify_index.py"),
+        pytest.param("rebuild_index.py", [], id="rebuild_index.py"),
         pytest.param("retire_rows.py", [], id="retire_rows.py"),
         pytest.param("repair_urls.py", [], id="repair_urls.py"),
         pytest.param("snapshot_pages.py", ["--dry-run"], id="snapshot_pages.py"),

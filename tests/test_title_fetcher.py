@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import gzip
 import ipaddress
+from pathlib import Path
 
 import httpx
 import pytest
 
+from zotero_capture import title_fetcher
 from zotero_capture.title_fetcher import MAX_BYTES, build_fetch_client, fetch_title
 
 
@@ -672,3 +675,50 @@ def test_a_closing_tag_inside_a_script_does_not_win():
     )
     with httpx.Client(transport=_serve(body)) as client:
         assert fetch_title("https://fixturehost.org/x", client=client) == "The Real One"
+
+
+@pytest.mark.parametrize("api", [429, 503, "timeout"])
+@pytest.mark.parametrize(
+    "url", ["https://arxiv.org/pdf/2505.22337v2", "https://arxiv.org/abs/2505.22337"]
+)
+def test_an_arxiv_title_comes_from_the_abstract_page_when_the_api_fails(api, url) -> None:
+    """A PDF link had nothing to scrape once the export API refused or timed out."""
+    page = gzip.decompress((Path(__file__).parent / "fixtures/real_arxiv_abs.html.gz").read_bytes())
+    asked: list[str] = []
+
+    def arxiv(request: httpx.Request) -> httpx.Response:
+        asked.append(f"{request.headers['host']}{request.url.path}")
+        if request.url.path == "/api/query":
+            if api == "timeout":
+                raise httpx.ReadTimeout("slow", request=request)
+            return httpx.Response(api, text="Rate exceeded.")
+        if request.url.path == "/abs/2505.22337":
+            return httpx.Response(200, content=page, headers={"content-type": "text/html"})
+        return httpx.Response(200, content=b"%PDF-1.5", headers={"content-type": "application/pdf"})
+
+    with build_fetch_client(transport=httpx.MockTransport(arxiv), resolve=_public) as client:
+        title = fetch_title(url, client=client)
+    assert title == ("Learning to Infer Parameterized Representations of Plants from 3D Scans")
+    assert asked == ["export.arxiv.org/api/query", "export.arxiv.org/abs/2505.22337"]
+
+
+@pytest.mark.parametrize("mirror", [b"<html><title>Wait</title></html>", None])
+def test_an_arxiv_pdf_neither_arxiv_service_can_name_stays_unresolved(mirror) -> None:
+    def arxiv(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/query":
+            return httpx.Response(429)
+        if request.url.path.startswith("/abs/"):
+            return httpx.Response(200, content=mirror) if mirror else httpx.Response(503)
+        return httpx.Response(200, content=b"%PDF-1.5", headers={"content-type": "application/pdf"})
+
+    url = "https://arxiv.org/pdf/2505.22337"
+    with build_fetch_client(transport=httpx.MockTransport(arxiv), resolve=_public) as client:
+        assert fetch_title(url, client=client) == url
+
+
+@pytest.mark.live
+def test_the_arxiv_mirror_still_states_a_citation_title() -> None:
+    with build_fetch_client(timeout=10) as client:
+        assert (
+            title_fetcher._arxiv_abstract_title(client, "1706.03762") == "Attention Is All You Need"
+        )

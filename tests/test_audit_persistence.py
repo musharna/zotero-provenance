@@ -200,8 +200,7 @@ def test_an_index_recreated_inside_one_process_is_opened_with_its_schema(
 ) -> None:
     """`_connect` promises "there is no way to open this index and see a stale one".
 
-    `bind_identity`'s own refusal tells the user to "delete this index to
-    rebuild it", and a maintenance pass or the detached worker can be running
+    `bind_identity`'s own refusal tells the user to "delete this index", and a maintenance pass or the detached worker can be running
     when they do. The next open recreates an EMPTY file, but the path is still
     in the per-process `_SCHEMA_READY` set, so no table is created and every
     call fails until the process exits.
