@@ -8,6 +8,7 @@ Read the index for *what changed*; read the entry for *why*.
 
 | version | date | headline |
 |---|---|---|
+| 0.67.0 | 2027-01-01 | Module-by-module reviews: captures lost without a word, tokens in stored links, titles taken from the wrong thing |
 | 0.66.0 | 2026-11-15 | The lock kept a soupsieve with four advisories for Pythons this project still claimed; the floor is now 3.11.5 |
 | 0.65.0 | 2026-10-02 | The hook's own 10 s budget killed every capture of five or more new URLs |
 | 0.64.1 | 2026-09-17 | Every tag since 0.64.0 died at the OIDC exchange; the release now publishes with the account token |
@@ -97,7 +98,28 @@ Read the index for *what changed*; read the entry for *why*.
 
 ---
 
-## [Unreleased]
+## 0.67.0 — 2027-01-01
+
+What a user will notice; the entries below say why.
+
+- **Fewer lost captures.** A timed-out Zotero write, a deadline after the POST and a
+  cut-off run are now retried or reported, and one malformed log line no longer
+  silences the health check.
+- **Logins, tokens and API keys are dropped from a link before it is stored.** Links
+  already in the library keep what they hold.
+- **Titles:** a GitHub issue or pull request no longer takes its repository's name, and
+  an arXiv PDF gets its paper's title.
+- **`scripts/rebuild_index.py`** fills the index of a second or reinstalled machine from
+  the collection. Run it once there, or every older source is filed again.
+- **A non-English address is stored encoded**, so citing one that an earlier version
+  stored in its plain spelling creates one new item.
+- **Maintenance scripts refuse an argument they cannot honor** instead of ignoring it.
+- **`defusedxml` is no longer needed**, and linkify-it-py 3.0.0 is supported.
+
+**Upgrading and going back.** Running sessions switch to the new version at their next
+message. The index gains one column, `claim_link.last_seen_date`. Tried on a copy of a
+live index of 3,043 sources: 0.65.0, then this version, then 0.65.0 again, each still
+recognized its known links and filed new ones once.
 
 ### A second machine filed every older source again
 
