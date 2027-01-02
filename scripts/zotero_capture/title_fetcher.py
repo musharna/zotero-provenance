@@ -377,7 +377,7 @@ def _get_capped(client: httpx.Client, url: str, **kwargs) -> bytes | None:
     """GET an identifier API's answer, read no further than a page would be.
 
     None for an error status, or for an answer larger than MAX_BYTES: a
-    truncated JSON document cannot be parsed, so there is nothing to
+    truncated JSON document or page is not trusted, so there is nothing to
     keep, and stopping the read is the point -- `client.get` buffered all of it.
     """
     with client.stream("GET", url, **kwargs) as resp:
